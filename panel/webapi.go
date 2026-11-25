@@ -329,6 +329,8 @@ func (api Api) FitHeight(h int) bool {
 }
 
 // statusHeight 状态页高度 = 固定区 + 租约行数，和设置页共用 panelMaxHeight。
+// 352 = 状态卡 + 三个指标块 + 手动保持区（时长三段控件与到点按钮同一行）；
+// 零租约时下面还留一截空列表，看着不挤。
 // 操作进行中用 reservedRows 先占一行，窗口提前长高，结果出现时不再跳。
 func (a *app) statusHeight() int {
 	n := len(a.snap.Leases) + a.reservedRows

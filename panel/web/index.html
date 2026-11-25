@@ -38,12 +38,17 @@
 
         <section class="actions">
           <p class="section-title">手动保持</p>
-          <div class="btn-row" id="holdBtns">
-            <button class="btn primary" data-min="30">30 分钟</button>
-            <button class="btn" data-hours="2">2 小时</button>
-            <button class="btn" data-until="06:00">到 06:00</button>
-            <button class="btn" data-until="12:00">到 12:00</button>
-            <button class="btn quiet" id="stopBtn">全部停止</button>
+          <div class="hold-row">
+            <div class="hold-stepper">
+              <button class="step-btn minus" id="holdMinus" title="减少半小时" aria-label="减少半小时">−</button>
+              <button class="step-time primary" id="holdTime" title="按这个时长开始保持">1h</button>
+              <button class="step-btn plus" id="holdPlus" title="增加半小时" aria-label="增加半小时">+</button>
+            </div>
+            <div class="btn-row" id="holdBtns">
+              <button class="btn" data-until="06:00">到 06:00</button>
+              <button class="btn" data-until="12:00">到 12:00</button>
+              <button class="btn quiet" id="stopBtn">全部停止</button>
+            </div>
           </div>
         </section>
       </section>

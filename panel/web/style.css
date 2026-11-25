@@ -3,12 +3,13 @@
 :root {
   --bg: #17191d;
   --text: #e6e8ec;
-  --muted: rgba(230, 232, 236, 0.5);
-  --faint: rgba(230, 232, 236, 0.34);
+  /* 次要文字不要压得太暗：小字号 + 低对比在缩放屏上会整体发虚 */
+  --muted: rgba(230, 232, 236, 0.62);
+  --faint: rgba(230, 232, 236, 0.46);
   /* 日志正文：比 muted 亮一档，小字号下才不显得糊 */
-  --text-soft: rgba(230, 232, 236, 0.82);
-  --panel: rgba(255, 255, 255, 0.038);
-  --panel-strong: rgba(255, 255, 255, 0.058);
+  --text-soft: rgba(230, 232, 236, 0.88);
+  --panel: rgba(255, 255, 255, 0.05);
+  --panel-strong: rgba(255, 255, 255, 0.075);
   --accent: #8fa6c4;        /* 柔和雾蓝，不用绿色 */
   --accent-text: #10141a;
   --danger: #c98a84;
@@ -24,10 +25,10 @@
   :root {
     --bg: #f2f3f5;
     --text: #23262b;
-    --muted: rgba(35, 38, 43, 0.55);
-    --faint: rgba(35, 38, 43, 0.4);
-    --text-soft: rgba(35, 38, 43, 0.82);
-    --panel: rgba(255, 255, 255, 0.78);
+    --muted: rgba(35, 38, 43, 0.64);
+    --faint: rgba(35, 38, 43, 0.5);
+    --text-soft: rgba(35, 38, 43, 0.88);
+    --panel: rgba(255, 255, 255, 0.82);
     --panel-strong: rgba(255, 255, 255, 0.95);
     --accent: #6d7f96;
     --accent-text: #ffffff;
@@ -101,7 +102,7 @@ body::-webkit-scrollbar { width: 0; height: 0; }
 .spacer { flex: 1; }
 
 /* ---------- 通用 ---------- */
-.muted { color: var(--muted); font-size: 11px; }
+.muted { color: var(--muted); font-size: 12px; }
 .grow { flex: 1; }
 
 main {
@@ -173,12 +174,12 @@ button {
   padding: 8px 14px;
   background:
     linear-gradient(180deg,
-      rgba(255, 255, 255, 0.065) 0%,
-      rgba(255, 255, 255, 0.034) 50%,
-      rgba(255, 255, 255, 0.022) 100%);
+      rgba(255, 255, 255, 0.075) 0%,
+      rgba(255, 255, 255, 0.04) 50%,
+      rgba(255, 255, 255, 0.026) 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.07),
-    inset 0 8px 10px -9px rgba(255, 255, 255, 0.035),
+    inset 0 1px 0 rgba(255, 255, 255, 0.075),
+    inset 0 8px 10px -9px rgba(255, 255, 255, 0.04),
     inset 0 -1px 0 rgba(0, 0, 0, 0.14);
   transition: background var(--dur) var(--ease), transform var(--dur) var(--ease),
               opacity var(--dur) var(--ease);
@@ -186,9 +187,9 @@ button {
 button:hover {
   background:
     linear-gradient(180deg,
-      rgba(255, 255, 255, 0.095) 0%,
-      rgba(255, 255, 255, 0.05) 50%,
-      rgba(255, 255, 255, 0.03) 100%);
+      rgba(255, 255, 255, 0.105) 0%,
+      rgba(255, 255, 255, 0.058) 50%,
+      rgba(255, 255, 255, 0.036) 100%);
 }
 button:active { transform: scale(0.975); }
 button:disabled { opacity: .6; cursor: default; }
@@ -242,7 +243,7 @@ button.ghost.close:hover { color: var(--danger); }
   border-radius: var(--radius-md);
   background: rgba(201, 138, 132, 0.14);
   color: #e2b3ae;
-  font-size: 11px;
+  font-size: 12px;
   line-height: 1.45;
   animation: fade var(--dur) var(--ease);
 }
@@ -291,16 +292,16 @@ button.ghost.close:hover { color: var(--danger); }
 }
 .chip svg { width: 17px; height: 17px; flex: 0 0 auto; opacity: .62; }
 .chip-body { display: flex; flex-direction: column; gap: 0; min-width: 0; }
-.chip-label { font-size: 10px; color: var(--faint); letter-spacing: .2px; }
-.chip-value { font-size: 12.5px; font-weight: 600; font-variant-numeric: tabular-nums; }
+.chip-label { font-size: 11px; color: var(--muted); letter-spacing: .2px; }
+.chip-value { font-size: 13px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 /* 租约 */
 .lease { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border-radius: var(--radius-md); }
 .lease-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; flex: 1; }
 .lease-top { display: flex; align-items: baseline; gap: 7px; min-width: 0; }
 .lease-name { flex: 0 1 auto; min-width: 0; font-size: 13px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.lease-tag { flex: 0 0 auto; white-space: nowrap; font-size: 10px; color: var(--faint); }
-.lease-detail { font-size: 10.5px; color: var(--faint); }
+.lease-tag { flex: 0 0 auto; white-space: nowrap; font-size: 11px; color: var(--faint); }
+.lease-detail { font-size: 12px; color: var(--muted); }
 .lease.dead { opacity: .45; }
 
 /* 新租约行入场：只动 transform/opacity，避免整块重绘 */
@@ -314,14 +315,53 @@ button.ghost.close:hover { color: var(--danger); }
 
 .section-title {
   margin: 2px 0 8px;
-  font-size: 10.5px;
+  font-size: 11px;
   font-weight: 600;
   letter-spacing: .4px;
   color: var(--faint);
 }
 .actions { margin-top: auto; padding-top: 4px; }
-.btn-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.btn-row button { padding: 7px 11px; font-size: 12px; }
+/* 时长三段控件和「到 06:00 / 12:00 / 全部停止」同一行 */
+.hold-row { display: flex; align-items: center; gap: 8px; }
+.btn-row { display: flex; gap: 5px; min-width: 0; }
+.btn-row button {
+  height: 36px;
+  padding: 0 9px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* ---------- 手动保持时长：− [1h] + ---------- */
+/* 三个小块，中间留 4px 缝：外侧两个只有朝外的一对圆角是全圆，
+   朝中间的角收成小圆角；中间的时间四角都是小圆角，宽度跟着文字走。
+   加减块做成正方形，按下时和旁边的按钮一样会缩。 */
+.hold-stepper {
+  display: flex;
+  align-items: stretch;
+  flex: 0 0 auto;
+  gap: 4px;
+  height: 36px;
+}
+.hold-stepper button { line-height: 1; }
+.step-btn {
+  flex: 0 0 36px;
+  padding: 0;
+  font-size: 18px;
+  font-weight: 500;
+  color: var(--text);
+}
+.step-btn.minus { border-radius: 18px 7px 7px 18px; }
+.step-btn.plus  { border-radius: 7px 18px 18px 7px; }
+.step-time {
+  flex: 0 0 auto;
+  padding: 0 14px;
+  border-radius: 7px;
+  font-size: 14px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.step-btn:disabled { opacity: .34; }
 
 /* ---------- 日志页：固定窗口高度，列表内部滚动 ---------- */
 main#pageLog {
@@ -456,7 +496,7 @@ main#pageLog {
   opacity: 0;
   pointer-events: none;
   padding: 2px 8px;
-  font-size: 10px;
+  font-size: 11px;
   border-radius: 7px;
   color: var(--muted);
   background: var(--panel-strong);
@@ -493,7 +533,7 @@ main#pageSettings {
 .setting-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .setting-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .value { font-variant-numeric: tabular-nums; }
-.hint { font-size: 10.5px; }
+.hint { font-size: 11px; }
 
 /* Agent 提示词：查看态 / 编辑态 */
 #pageSettings .prompt-card { gap: 10px; }
@@ -506,7 +546,7 @@ main#pageSettings {
   border: 0;
   background: rgba(0, 0, 0, 0.18);
   color: var(--text);
-  font: 10.5px/1.55 "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
+  font: 11px/1.6 "Cascadia Mono", Consolas, "Microsoft YaHei UI", monospace;
   white-space: pre-wrap;
   word-break: break-word;
   user-select: text;
@@ -569,7 +609,7 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
   transform: translateY(8px) scale(0.97);
   padding: 8px 14px;
   border-radius: 14px;
-  font-size: 11.5px;
+  font-size: 12px;
   text-align: center;
   display: flex;
   align-items: center;

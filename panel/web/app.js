@@ -534,14 +534,44 @@ $('holdBtns').addEventListener('click', (e) => {
   if (!b) return;
   if (b.id === 'stopBtn') {
     runAction(b, () => call('Stop'), '已全部停止');
-  } else if (b.dataset.min) {
-    runAction(b, () => call('HoldMinutes', Number(b.dataset.min)), `保持 ${b.dataset.min} 分钟`);
-  } else if (b.dataset.hours) {
-    runAction(b, () => call('HoldMinutes', Number(b.dataset.hours) * 60), `保持 ${b.dataset.hours} 小时`);
   } else if (b.dataset.until) {
     runAction(b, () => call('HoldUntil', b.dataset.until), `保持到 ${b.dataset.until}`);
   }
 });
+
+// ---------- 手动保持时长：− [1h] + ----------
+// ± 每次半小时，只改中间显示；点中间才开始保持。
+// 每次打开面板都从 1 小时开始，不记住上次的值。范围 30 分钟 – 12 小时。
+const HOLD_STEP = 30;
+const HOLD_MIN = 30;
+const HOLD_MAX = 12 * 60;
+const HOLD_DEFAULT = 60;
+let holdMinutes = HOLD_DEFAULT;
+
+function holdText(m) {
+  if (m < 60) return `${m}m`;
+  const h = m / 60;
+  return `${Number.isInteger(h) ? h : h.toFixed(1)}h`;
+}
+
+function paintHold() {
+  $('holdTime').textContent = holdText(holdMinutes);
+  $('holdMinus').disabled = holdMinutes <= HOLD_MIN;
+  $('holdPlus').disabled = holdMinutes >= HOLD_MAX;
+}
+
+$('holdMinus').onclick = () => {
+  holdMinutes = Math.max(HOLD_MIN, holdMinutes - HOLD_STEP);
+  paintHold();
+};
+$('holdPlus').onclick = () => {
+  holdMinutes = Math.min(HOLD_MAX, holdMinutes + HOLD_STEP);
+  paintHold();
+};
+$('holdTime').onclick = (e) => {
+  runAction(e.currentTarget, () => call('HoldMinutes', holdMinutes), `保持 ${holdText(holdMinutes)}`);
+};
+paintHold();
 
 const offsetRange = $('offsetRange');
 const maxHoursRange = $('maxHoursRange');
