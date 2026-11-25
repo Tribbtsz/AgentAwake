@@ -8,6 +8,11 @@ package main
 // 性能：状态轮询直接读租约 JSON + 注册表，不启动任何子进程；
 // 只有点击按钮（申请/释放/停止）时才调用 awake.exe CLI。
 
+//go:generate go-winres make --in winres/winres.json --out rsrc
+// 改图标（icon.ico）或 winres/manifest.xml 后跑一次 `go generate`，
+// 会重写 rsrc_windows_*.syso。清单里的 PerMonitorV2 别降回 system，
+// 否则面板搬到缩放不同的显示器上会被位图拉伸，看着发虚。
+
 import (
 	"context"
 	"fmt"
