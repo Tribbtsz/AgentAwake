@@ -86,7 +86,10 @@ func runSupervisor() int {
 	for {
 		now = time.Now()
 
-		// 清掉已失效的租约文件，并记下原因（历史账本里定时类用真实到期点）
+		// 清掉已失效的租约文件，并记下原因（历史账本里定时类用真实到期点）。
+		// 同一趟里顺带挑出仍然有效的租约：原来先遍历一遍删除、再调用 activeLeases
+		// 把目录读第二遍，1 秒一次的循环里白白多读一次目录和每张租约文件。
+		var active []Lease
 		for _, l := range loadLeases() {
 			if reason := inactiveReason(l, now); reason != "" {
 				end := leaseEndTime(l, now, reason)
@@ -94,10 +97,10 @@ func runSupervisor() int {
 				logf("supervisor", "租约结束 %s [%s] key=%s 原因=%s 持续=%s",
 					l.ID, l.Name, l.Key, reason, leaseHoldDuration(l, end))
 				removeLease(l.ID)
+				continue
 			}
+			active = append(active, l)
 		}
-
-		active := activeLeases(now)
 
 		if len(active) > 0 {
 			idleSince = time.Time{}
