@@ -207,15 +207,19 @@ func (a *app) keepOnTop() {
 	tick := 0
 	for {
 		time.Sleep(300 * time.Millisecond)
-		mygo.RunOnMain(a.syncBarPresence)
-		// 呼吸停掉之后没有绘制帧，靠这个 300ms 轮询发现「人回来了」
-		mygo.RunOnMain(a.resumeBarGlow)
-		// 位置漂移检查 1.2s 一次就够（唤醒后一两秒内归位，用户无感），
-		// 它比可见性检查多几次 Win32 调用，不必 300ms 一次。
 		tick++
-		if tick%4 == 0 {
-			mygo.RunOnMain(a.checkBarDrift)
-		}
+		drift := tick%4 == 0
+		// 三件事都只在主线程做，合并成一次 RunOnMain，少一半跨线程调度。
+		mygo.RunOnMain(func() {
+			a.syncBarPresence()
+			// 呼吸停掉之后没有绘制帧，靠这个 300ms 轮询发现「人回来了」
+			a.resumeBarGlow()
+			// 位置漂移检查 1.2s 一次就够（唤醒后一两秒内归位，用户无感），
+			// 它比可见性检查多几次 Win32 调用，不必 300ms 一次。
+			if drift {
+				a.checkBarDrift()
+			}
+		})
 	}
 }
 
