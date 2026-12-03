@@ -91,24 +91,36 @@ func trimHistory() {
 		return
 	}
 	all = all[len(all)-historyCap:]
-	b, err := json.Marshal(all[0])
+
+	var sb strings.Builder
+	for _, e := range all {
+		b, err := json.Marshal(e)
+		if err != nil {
+			continue
+		}
+		sb.Write(b)
+		sb.WriteByte('\n')
+	}
+
+	// 临时文件用 CreateTemp 生成唯一名字：守护进程与 CLI 可能同时修剪，
+	// 固定 .tmp 名会互相截断，产出坏账本后被 loadHistory 当成坏行丢掉。
+	f, err := os.CreateTemp(dataDir(), "history.*.tmp")
 	if err != nil {
 		return
 	}
-	var sb strings.Builder
-	sb.Write(b)
-	sb.WriteByte('\n')
-	for _, e := range all[1:] {
-		if b, err := json.Marshal(e); err == nil {
-			sb.Write(b)
-			sb.WriteByte('\n')
-		}
-	}
-	tmp := historyPath() + ".tmp"
-	if os.WriteFile(tmp, []byte(sb.String()), 0o644) != nil {
+	tmp := f.Name()
+	if _, err := f.WriteString(sb.String()); err != nil {
+		f.Close()
+		_ = os.Remove(tmp)
 		return
 	}
-	_ = os.Rename(tmp, historyPath())
+	if err := f.Close(); err != nil {
+		_ = os.Remove(tmp)
+		return
+	}
+	if err := os.Rename(tmp, historyPath()); err != nil {
+		_ = os.Remove(tmp)
+	}
 }
 
 // clearHistory 清空账本（面板「清空」与 CLI -clear 用）
