@@ -11,7 +11,8 @@ package main
 // 呼吸是一条余弦曲线（1.6s），跑在「只重绘、不重建」的绘制帧上（20fps）：
 // 每帧只画一个半透明绿色圆角矩形，文字排版不重来。
 //
-// 线程：barUI 只在主线程读写；barView 由 mygo 在每一帧的主线程上调用。
+// 线程：barUI 只在主线程读写。mygo 1.0 的视图只在窗口打开时跑一次，
+// 状态、文案、尺寸与淡入都交给信号驱动；呼吸仍然只走绘制帧。
 
 import (
 	"math"
@@ -19,6 +20,7 @@ import (
 	"unsafe"
 
 	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
 	"github.com/egoist/mygo/ui"
 )
 
@@ -58,39 +60,56 @@ const (
 )
 
 // barUI 是胶囊的界面状态，只在主线程读写。
+// 1.0 的视图只跑一次，变化的值必须放进信号，否则界面会停在首帧。
 type barUI struct {
 	kind   int     // barIdle / barOn / barErr
-	down   bool    // 指针正按在胶囊上（只需触发一次打开面板）
 	appear float32 // 出现动画的进度 0→1（1 = 完全显示）
 	anim   int     // 出现动画的序号：新的动画让旧的停下
 	sig    string  // 当前文案签名（label|count），状态没变就不重建
-	// still 是系统「减少动画」偏好，由每一帧从 Context 读回；
+	// still 是系统「减少动画」偏好，由 Effect 跟随；
 	// 开启时只保留静态绿色，不呼吸。
 	still bool
 	// clicks 记录点击次数，供测试断言（生产里没有意义）
 	clicks int
 	// glowFrames 是呼吸绘制帧的计数，只在调试时用来核对帧率
 	glowFrames int
-	// builds 是 view 重建次数，和 glowFrames 对比就能看出是不是每帧都在重建
+	// builds 是 view 创建次数（1.0 里通常为 1），和 glowFrames 对比就能看出是不是每帧都在重建
 	builds int
 	// paused 表示呼吸因为「太久没人动」停了；有人回来时由 resumeBarGlow 恢复
 	paused bool
+
+	// 信号在 barView 首次运行时按当前状态创建；窗口建好前只更新上面的普通字段。
+	kindSig   *ui.Signal[int]
+	labelSig  *ui.Signal[string]
+	countSig  *ui.Signal[string]
+	widthSig  *ui.Signal[float32]
+	appearSig *ui.Signal[float32]
 }
 
 var (
 	barFont = `Segoe UI Variable Text, Segoe UI, Microsoft YaHei UI`
 
-	barLabelColor = ui.Hex("#E8EAED")
-	barCountColor = ui.Hex("#A9AFB7")
-	barDotIdle    = ui.Hex("#9AA0A6")
-	barDotOn      = ui.Hex("#7FC99B")
-	barDotErr     = ui.Hex("#D4796F")
+	barLabelColor = s.Hex("#E8EAED")
+	barCountColor = s.Hex("#A9AFB7")
+	barDotIdle    = s.Hex("#9AA0A6")
+	barDotOn      = s.Hex("#7FC99B")
+	barDotErr     = s.Hex("#D4796F")
 
-	barBaseIdle = ui.Hex("#2b2f37")
-	barBaseOn   = ui.Hex("#24382b")
-	barWhite    = ui.RGBA(255, 255, 255, 1)
-	barGreen    = ui.RGBA(127, 201, 155, 1)
+	barBaseIdle = s.Hex("#2b2f37")
+	barBaseOn   = s.Hex("#24382b")
+	barWhite    = s.RGBA(255, 255, 255, 1)
+	barGreen    = s.RGBA(127, 201, 155, 1)
 )
+
+// setBarSignals 在主线程更新胶囊信号。窗口已经建好时走 Window.Update，
+// 让写入发生在 mygo 的主线程上下文里；启动阶段（还没有窗口）直接写。
+func (a *app) setBarSignals(fn func()) {
+	if a.bar != nil {
+		a.bar.Update(fn)
+		return
+	}
+	fn()
+}
 
 // barKind 把 BarState 的字符串状态换成绘制用的枚举。
 func barKind(state string) int {
@@ -103,7 +122,7 @@ func barKind(state string) int {
 	return barIdle
 }
 
-func barDotColor(kind int) ui.Color {
+func barDotColor(kind int) s.Color {
 	switch kind {
 	case barOn:
 		return barDotOn
@@ -156,62 +175,92 @@ func idleTime() time.Duration {
 	return time.Duration(uint32(tick)-li.Time) * time.Millisecond
 }
 
-// barView 画一帧胶囊。窗口底色在叠加模式是透明的（真圆角），
+// barView 建胶囊的常驻视图。窗口底色在叠加模式是透明的（真圆角），
 // 嵌入模式才用采样的任务栏底色（子窗口没有逐像素透明）。
-func (a *app) barView(c *ui.Context) {
+//
+// 1.0 的视图只运行一次：首帧把当前状态写进信号，之后靠信号更新属性；
+// 呼吸叠层由 Draw 每帧只画一个圆角矩形，不重建这棵树。
+func (a *app) barView() {
+	c := ui.Current()
 	a.barUI.builds++
-	// 系统「减少动画」：开启时保持静态绿色
-	a.barUI.still = c.Preferences().ReduceMotion
 
-	outer := ui.Box(c).Fill().Center()
+	if a.barUI.kindSig == nil {
+		a.barUI.kindSig = ui.NewSignal(a.barUI.kind)
+		a.barUI.labelSig = ui.NewSignal(a.statusLabel())
+		a.barUI.countSig = ui.NewSignal(leaseCountText(activeCount(a.snap.Leases)))
+		a.barUI.widthSig = ui.NewSignal(float32(a.barW - pillInset*2))
+		a.barUI.appearSig = ui.NewSignal(a.barUI.appear)
+	}
+
+	// 系统「减少动画」：开启时保持静态绿色。Preferences 在 Effect 中会被跟随。
+	ui.Effect(func() {
+		a.barUI.still = c.Preferences().ReduceMotion
+		// still 只在 Draw 里读（Draw 不跟踪信号），偏好变化时补一帧重绘。
+		a.invalidate()
+	})
+
+	outerStyle := []s.Attr{
+		s.Width(s.Fill),
+		s.Height(s.Fill),
+		s.Align(s.Center),
+		s.Justify(s.Center),
+	}
 	if a.barBG != "" {
-		outer.Background(ui.Hex(a.barBG))
+		outerStyle = append(outerStyle, s.Background(s.Hex(a.barBG)))
 	} else {
 		// 真透明：Box 和根节点都要显式透明。根节点默认会画主题背景（深灰
 		// #18181b），只改 Box 的话圆角外会留一块浅黑。
-		outer.Background(ui.Transparent)
-		c.Root().Background(ui.Transparent)
+		outerStyle = append(outerStyle, s.Background(s.Transparent))
+		c.Root().Style(s.Background(s.Transparent))
 	}
+	outer := ui.Box().Style(outerStyle...)
 
 	// 用「按下」而不是「点击完成」触发：窗口不抢焦点，第一次按下会同时
 	// 激活窗口，松开事件可能被系统吃掉——等 Click 的话要点两下才响。
-	pressed := outer.Pressed()
-	if pressed && !a.barUI.down {
-		a.barUI.down = true
+	outer.OnPointer(func(ev ui.PointerEvent) {
+		if ev.Kind != ui.PointerPress || ev.Button != 0 {
+			return
+		}
 		a.barUI.clicks++
 		dbg("胶囊被按下（第 %d 次）", a.barUI.clicks)
 		if mygo.App.IsReady() {
-			// 在 build 过程里直接建窗口不安全，排到主线程下一轮
+			// 在事件里直接建窗口不安全，排到主线程下一轮
 			time.AfterFunc(time.Millisecond, func() { mygo.RunOnMain(a.showPanel) })
 		}
-	}
-	if !pressed {
-		a.barUI.down = false
-	}
+	})
 
 	outer.Children(func() {
-		pill := ui.Box(c).
-			Width(float32(a.barW - pillInset*2)).
-			Height(pillHeight).
-			Radius(pillHeight / 2).
-			LinearGradient(ui.LinearGradient{Angle: 180, Stops: barStops(a.barUI.kind)}).
-			Draw(a.barGlowFrame)
-		// 只有淡入过程中才需要合成图层；完全显示时别多这一层
-		if a.barUI.appear < 1 {
-			pill.Opacity(a.barUI.appear)
-		}
-		pill.Center()
+		pill := ui.Box().Style(
+			s.Width(a.barUI.widthSig),
+			s.Height(pillHeight),
+			s.Radius(pillHeight/2),
+			s.Align(s.Center),
+			s.Justify(s.Center),
+			s.Opacity(a.barUI.appearSig),
+			s.Dynamic(func() s.Attr {
+				return ui.GradientFill(ui.LinearGradient{
+					Angle: 180,
+					Stops: barStops(a.barUI.kindSig.Get()),
+				})
+			}),
+		).Draw(a.barGlowFrame)
 
 		pill.Children(func() {
-			row := ui.Row(c).Center().Gap(pillGap).Padding(0, pillPadX)
+			row := ui.Row().Style(s.Align(s.Center), s.Justify(s.Center), s.Gap(pillGap), s.Padding(0, pillPadX))
 			row.Children(func() {
-				// Shrink(0)：文字保持完整宽度，宁可略微溢出也压成省略号
-				ui.Text(c, "●").Font(barFont).FontSize(8).Shrink(0).SingleLine().
-					TextColor(barDotColor(a.barUI.kind))
-				ui.Text(c, a.statusLabel()).Font(barFont).FontSize(12.5).FontWeight(500).
-					Shrink(0).SingleLine().TextColor(barLabelColor)
-				ui.Text(c, leaseCountText(activeCount(a.snap.Leases))).Font(barFont).FontSize(12.5).
-					Shrink(0).SingleLine().TextColor(barCountColor)
+				// NoShrink：文字保持完整宽度，宁可略微溢出也压成省略号
+				ui.Text("●").Style(
+					s.Font(barFont), s.FontSize(8), s.NoShrink(true), s.SingleLine(true),
+					s.TextColor(func() s.Color { return barDotColor(a.barUI.kindSig.Get()) }),
+				)
+				ui.Text(a.barUI.labelSig).Style(
+					s.Font(barFont), s.FontSize(12.5), s.FontWeight(500), s.NoShrink(true), s.SingleLine(true),
+					s.TextColor(barLabelColor),
+				)
+				ui.Text(a.barUI.countSig).Style(
+					s.Font(barFont), s.FontSize(12.5), s.NoShrink(true), s.SingleLine(true),
+					s.TextColor(barCountColor),
+				)
 			})
 		})
 	})
@@ -269,6 +318,17 @@ func (a *app) updateBarState() bool {
 		return false
 	}
 	a.barUI.kind, a.barUI.sig = kind, sig
+	a.setBarSignals(func() {
+		if a.barUI.kindSig != nil {
+			a.barUI.kindSig.Set(kind)
+		}
+		if a.barUI.labelSig != nil {
+			a.barUI.labelSig.Set(st.Label)
+		}
+		if a.barUI.countSig != nil {
+			a.barUI.countSig.Set(st.Count)
+		}
+	})
 	a.invalidate()
 	return true
 }
@@ -288,19 +348,21 @@ func (a *app) showBar() {
 	if wasVisible := isWindowVisible(a.bar.NativeHandle()); wasVisible {
 		a.bar.ShowInactive()
 		a.barUI.appear = 1
+		a.setAppearSignal(1)
 		a.invalidate()
 		return
 	}
 	a.bar.ShowInactive()
 	if a.barUI.still {
 		a.barUI.appear = 1
+		a.setAppearSignal(1)
 		a.invalidate()
 		return
 	}
 	a.barUI.anim++
 	token := a.barUI.anim
 	a.barUI.appear = 0
-	a.barUI.down = false // 隐藏时若还按着，松开事件可能收不到，别让下一次点击被吞
+	a.setAppearSignal(0)
 	a.invalidate()
 
 	go func() {
@@ -314,8 +376,15 @@ func (a *app) showBar() {
 					return // 窗口没了，或又出现了一次
 				}
 				a.barUI.appear = eased
-				a.bar.Update(func() {})
+				a.setAppearSignal(eased)
 			})
 		}
 	}()
+}
+
+// setAppearSignal 把淡入进度送进 UI 信号；窗口建好前只更新普通字段。
+func (a *app) setAppearSignal(v float32) {
+	if sig := a.barUI.appearSig; sig != nil {
+		a.setBarSignals(func() { sig.Set(v) })
+	}
 }

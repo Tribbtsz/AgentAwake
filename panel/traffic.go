@@ -203,6 +203,10 @@ func (a *app) syncBarSize() {
 	w := a.barWidthFor()
 	if w != a.barW {
 		a.barW = w
+		if sig := a.barUI.widthSig; sig != nil {
+			inner := float32(w - pillInset*2)
+			a.setBarSignals(func() { sig.Set(inner) })
+		}
 		_, h := a.currentBarSize()
 		a.bar.SetSize(w, h)
 	}

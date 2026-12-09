@@ -84,9 +84,9 @@ func TestBarWidthFitsContent(t *testing.T) {
 func TestBarClickOpensPanel(t *testing.T) {
 	a := newTestApp()
 	a.barW = a.barWidthFor()
-	tst := ui.NewTester(a.barView, a.barW, barHeight)
+	tst := ui.NewTester(a.barView, float32(a.barW), barHeight)
 	tst.Frame()
-	tst.ClickAt(float32(a.barW)/2, barHeight/2)
+	tst.ClickAt(ui.Point{X: float32(a.barW) / 2, Y: barHeight / 2})
 	if a.barUI.clicks != 1 {
 		t.Fatalf("点击胶囊应触发一次打开面板，实际 %d 次", a.barUI.clicks)
 	}
@@ -96,7 +96,7 @@ func TestBarClickOpensPanel(t *testing.T) {
 func TestBarViewStates(t *testing.T) {
 	a := newTestApp()
 	a.barW = a.barWidthFor()
-	tst := ui.NewTester(a.barView, a.barW, barHeight)
+	tst := ui.NewTester(a.barView, float32(a.barW), barHeight)
 	tst.Frame()
 
 	if !a.updateBarState() {
