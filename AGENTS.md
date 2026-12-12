@@ -10,6 +10,7 @@
 | `cli/` | `awake.exe`：租约、守护进程、电源设置、巡检计划任务 |
 | `panel/` | `panel.exe`：托盘、任务栏胶囊、面板；`panel/web/` 是内嵌前端 |
 | `docs/` | 面向用户的截图与设计文档（`design.md`） |
+| `tools/` | 开发期脚本：`make-icons.py` 把生图导出成图标资产（PNG + ICO） |
 | `build.cmd` | 一次构建两个可执行文件；`build.cmd vX.Y.Z` 注入版本号 |
 
 ## 命令
