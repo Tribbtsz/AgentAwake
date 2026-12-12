@@ -19,6 +19,7 @@ type panelConfig struct {
 	PanelX      int    `json:"panelX"`    // 面板位置（用户拖动后记住）
 	PanelY      int    `json:"panelY"`
 	AgentPrompt string `json:"agentPrompt"` // 自定义的 agent 提示词；空 = 内置默认
+	Theme       string `json:"theme"`       // 面板主题：dark（默认）/ light
 }
 
 func panelConfigPath() string {
@@ -26,7 +27,16 @@ func panelConfigPath() string {
 }
 
 func defaultConfig() panelConfig {
-	return panelConfig{ShowBar: true, MaxHours: 12}
+	// 默认暗色：用户没选过时不要跟随系统亮色，保持一致。
+	return panelConfig{ShowBar: true, MaxHours: 12, Theme: "dark"}
+}
+
+// normalizeTheme 把配置/接口传来的主题收敛到 dark / light，未知值一律按暗色。
+func normalizeTheme(v string) string {
+	if v == "light" {
+		return "light"
+	}
+	return "dark"
 }
 
 func loadPanelConfig() panelConfig {
@@ -38,6 +48,7 @@ func loadPanelConfig() panelConfig {
 	if c.MaxHours <= 0 {
 		c.MaxHours = 12
 	}
+	c.Theme = normalizeTheme(c.Theme)
 	return c
 }
 

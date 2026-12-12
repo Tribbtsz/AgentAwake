@@ -65,6 +65,7 @@ type stateDTO struct {
 	ShowBar      bool       `json:"showBar"`
 	MaxHours     int        `json:"maxHours"`
 	Pulse        bool       `json:"pulse"`
+	Theme        string     `json:"theme"` // dark（默认）/ light
 	WantSettings bool       `json:"wantSettings"`
 	Build        string     `json:"build"`
 }
@@ -89,6 +90,7 @@ func (api Api) State() stateDTO {
 			ShowBar:      a.cfg.ShowBar,
 			MaxHours:     a.cfg.MaxHours,
 			Pulse:        a.cfg.Pulse,
+			Theme:        normalizeTheme(a.cfg.Theme),
 			WantSettings: a.pendingSettings,
 			Build:        buildStamp(),
 			Leases:       make([]leaseDTO, 0, len(s.Leases)),
@@ -446,6 +448,14 @@ func (api Api) SetPulse(v bool) bool {
 		savePanelConfig(api.a.cfg)
 		// 呼吸是由绘制帧驱动的：立刻重绘一次，让胶囊马上切到静态绿/开始呼吸
 		api.a.invalidate()
+		return true
+	})
+}
+
+func (api Api) SetTheme(theme string) bool {
+	return onUI(func() bool {
+		api.a.cfg.Theme = normalizeTheme(theme)
+		savePanelConfig(api.a.cfg)
 		return true
 	})
 }

@@ -28,6 +28,22 @@ func newTestApp() *app {
 	}
 }
 
+func TestDefaultThemeIsDark(t *testing.T) {
+	if got := defaultConfig().Theme; got != "dark" {
+		t.Errorf("默认主题应为 dark，得到 %q", got)
+	}
+	for in, want := range map[string]string{
+		"":      "dark",
+		"dark":  "dark",
+		"light": "light",
+		"weird": "dark",
+	} {
+		if got := normalizeTheme(in); got != want {
+			t.Errorf("normalizeTheme(%q) = %q，want %q", in, got, want)
+		}
+	}
+}
+
 func TestBarStateIdle(t *testing.T) {
 	a := newTestApp()
 	s := Api{a: a}.BarState()

@@ -4,6 +4,16 @@
 const $ = (id) => document.getElementById(id);
 const call = (m, ...a) => window.mygo.call(`Api.${m}`, ...a);
 
+// 主题：默认暗色，先落到 DOM 再等后端状态，避免首帧闪亮色。
+let themeHeldUntil = 0;
+function applyTheme(theme) {
+  const t = theme === 'light' ? 'light' : 'dark';
+  document.documentElement.dataset.theme = t;
+  const btn = $('themeBtn');
+  if (btn) btn.textContent = t === 'light' ? '暗色' : '亮色';
+}
+applyTheme('dark');
+
 let page = 'status';
 let lastLeaseSig = '';
 const leaseItems = new Map(); // 租约行按 id 复用，新行才播放入场动画
@@ -419,6 +429,8 @@ function render(s) {
   }
   $('showBarSwitch').checked = s.showBar;
   $('pulseSwitch').checked = s.pulse;
+  // 刚点完主题按钮的一小段时间里用本地乐观值，别被在途轮询改回去。
+  if (Date.now() >= themeHeldUntil) applyTheme(s.theme);
 }
 
 function renderChips(s) {
@@ -604,6 +616,21 @@ $('pulseSwitch').addEventListener('change', async (e) => {
   await call('SetPulse', e.target.checked);
   refresh();
 });
+$('themeBtn').onclick = async () => {
+  const current = document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
+  const next = current === 'light' ? 'dark' : 'light';
+  // 先本地切换，再持久化；1.2s 内忽略轮询带回的旧值。
+  themeHeldUntil = Date.now() + 1200;
+  applyTheme(next);
+  try {
+    await call('SetTheme', next);
+    toast(next === 'light' ? '已切换亮色' : '已切换暗色');
+  } catch {
+    themeHeldUntil = 0;
+    applyTheme(current);
+    toast('切换失败');
+  }
+};
 maxHoursRange.addEventListener('input', (e) => {
   setText($('maxHoursVal'), e.target.value + ' 小时');
 });

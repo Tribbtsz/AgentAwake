@@ -14,6 +14,9 @@
   --accent-text: #10141a;
   --danger: #c98a84;
   --warn: #c9a878;
+  --toast-bg: rgba(34, 37, 42, 0.98);
+  --toast-text: #E8EAED;
+  --spinner-edge: rgba(255, 255, 255, 0.28);
   --radius-lg: 20px;
   --radius-md: 13px;
   --radius-sm: 10px;
@@ -21,21 +24,22 @@
   --dur: 190ms;
 }
 
-@media (prefers-color-scheme: light) {
-  :root {
-    --bg: #f2f3f5;
-    --text: #23262b;
-    --muted: rgba(35, 38, 43, 0.64);
-    --faint: rgba(35, 38, 43, 0.5);
-    --text-soft: rgba(35, 38, 43, 0.88);
-    --panel: rgba(255, 255, 255, 0.82);
-    --panel-strong: rgba(255, 255, 255, 0.95);
-    --accent: #6d7f96;
-    --accent-text: #ffffff;
-    --toast-bg: #ffffff;
-    --danger: #a8595a;
-    --warn: #9a7638;
-  }
+/* 主题切换：默认暗色（:root），亮色只在显式选择时生效，不再跟随系统 */
+html[data-theme="light"] {
+  --bg: #f2f3f5;
+  --text: #23262b;
+  --muted: rgba(35, 38, 43, 0.64);
+  --faint: rgba(35, 38, 43, 0.5);
+  --text-soft: rgba(35, 38, 43, 0.88);
+  --panel: rgba(255, 255, 255, 0.82);
+  --panel-strong: rgba(255, 255, 255, 0.95);
+  --accent: #6d7f96;
+  --accent-text: #ffffff;
+  --toast-bg: #ffffff;
+  --toast-text: #23262b;
+  --spinner-edge: rgba(35, 38, 43, 0.28);
+  --danger: #a8595a;
+  --warn: #9a7638;
 }
 
 * { box-sizing: border-box; }
@@ -51,6 +55,7 @@ html, body {
   /* 不要用 -webkit-font-smoothing: antialiased：Windows 上会关掉子像素渲染，
      小字号发虚（这正是面板字看着「糊」的原因） */
   user-select: none;
+  transition: background-color var(--dur) var(--ease), color var(--dur) var(--ease);
 }
 
 /* 隐藏系统滚动条：内容自己控制，不让它破坏观感 */
@@ -615,13 +620,13 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
   align-items: center;
   justify-content: center;
   gap: 8px;
-  color: #E8EAED;
+  color: var(--toast-text);
   background:
     linear-gradient(180deg,
       rgba(255, 255, 255, 0.10) 0%,
       rgba(255, 255, 255, 0.055) 46%,
       rgba(255, 255, 255, 0.035) 100%),
-    rgba(34, 37, 42, 0.98);
+    var(--toast-bg);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.10),
     inset 0 -1px 0 rgba(0, 0, 0, 0.22);
@@ -641,8 +646,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
   height: 12px;
   flex: 0 0 auto;
   border-radius: 50%;
-  border: 2px solid rgba(255, 255, 255, 0.28);
-  border-top-color: #E8EAED;
+  border: 2px solid var(--spinner-edge);
+  border-top-color: var(--toast-text);
   animation: spin 700ms linear infinite;
 }
 @keyframes spin {
