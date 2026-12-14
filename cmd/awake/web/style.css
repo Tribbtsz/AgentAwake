@@ -104,6 +104,137 @@ body::-webkit-scrollbar { width: 0; height: 0; }
   flex: 0 1 auto;
   min-width: 0;
 }
+
+/* 标题栏的更新入口：只有存在新版本时才出现，平时完全不占位。
+   不用反色实心：和标题栏其它按钮同一套表面色，只用一圈细描边和一个小点提示，
+   否则亮色下会像一块贴上去的色块，悬浮时再叠加发亮/缩放更显突兀。 */
+.titlebar-update {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 23px;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+  color: var(--text);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .2px;
+  white-space: nowrap;
+  flex: 0 0 auto;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 38%, transparent);
+  transition: background var(--dur) var(--ease);
+}
+.titlebar-update::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex: 0 0 auto;
+}
+.titlebar-update:hover {
+  /* 只换表面色，不发亮、不浮起、不缩放 */
+  background: color-mix(in srgb, var(--accent) 15%, var(--panel-strong));
+}
+.titlebar-update:active {
+  transform: none;
+  background: var(--panel-strong);
+}
+
+/* ---------- 更新卡片 ---------- */
+.update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin: 1px 0 12px;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent) 24%, transparent);
+}
+.update-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.update-head strong { font-size: 12.5px; font-weight: 600; color: var(--text); }
+.update-notes {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.6;
+  max-height: 104px;
+  overflow-y: auto;
+  white-space: normal;
+  word-break: break-word;
+  user-select: text;
+  padding-right: 2px;
+  /* 内部滚动条不画出来，跟面板其它列表一致 */
+  scrollbar-width: none;
+}
+.update-notes::-webkit-scrollbar { width: 0; height: 0; }
+/* 发布说明的轻量排版：标题 / 条目 / 正文（颜色全部走变量，亮暗都成立） */
+.update-notes .n-h {
+  font-weight: 600;
+  color: var(--text);
+  margin: 0 0 3px;
+}
+.update-notes .n-h + .n-h { margin-top: 7px; }
+.update-notes .n-li {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--muted);
+}
+.update-notes .n-li::before {
+  content: "·";
+  color: var(--faint);
+  flex: 0 0 auto;
+}
+.update-notes .n-p { color: var(--muted); }
+.update-notes .n-gap { height: 5px; }
+.update-actions { display: flex; gap: 6px; align-items: center; justify-content: flex-end; margin-top: 2px; }
+.update-progress {
+  margin: 0;
+  font-size: 11px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+/* 进度条：只有更新进行时才出现，宽度由前端按总进度设置 */
+.update-bar {
+  height: 4px;
+  border-radius: 999px;
+  background: var(--panel-strong);
+  overflow: hidden;
+}
+.update-bar-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width .25s var(--ease);
+}
+.update-error {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: var(--danger);
+}
+.update-actions button:disabled { opacity: .55; cursor: default; }
+
+/* 设置页标题：版本号跟在「设置」右边 */
+.page-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  margin: 14px 0 10px;
+  font-size: 19px;
+  font-weight: 650;
+  letter-spacing: .2px;
+}
+.version-tag {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--faint);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .2px;
+}
 .spacer { flex: 1; }
 
 /* ---------- 通用 ---------- */

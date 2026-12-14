@@ -14,35 +14,12 @@ package main
 // 但日志不要贴给 agent、也不要贴进 issue —— 那才是信任边界之外。
 
 import (
-	"fmt"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
-	"time"
 )
 
-func logPath() string { return filepath.Join(dataDir(), "awake.log") }
-
-// logf 追加一行日志，失败不影响主流程。
-func logf(source, format string, args ...any) {
-	if err := os.MkdirAll(dataDir(), 0o755); err != nil {
-		return
-	}
-	if st, err := os.Stat(logPath()); err == nil && st.Size() > 1<<20 {
-		old := logPath() + ".old"
-		_ = os.Remove(old)
-		_ = os.Rename(logPath(), old)
-	}
-	line := fmt.Sprintf("%s  [%s] %s\n", time.Now().Format("2006-01-02 15:04:05"),
-		source, fmt.Sprintf(format, args...))
-	f, err := os.OpenFile(logPath(), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644)
-	if err != nil {
-		return
-	}
-	defer f.Close()
-	_, _ = f.WriteString(line)
-}
+// logPath 与 logf 复用 cli 的定义（同一个 awake.log、同样的轮转）。
 
 // logAction 记一次面板发起的 CLI 动作。
 // 成功时只记命令：acquire 的 stdout 里只有密钥，而命令行那边已经记过租约了；

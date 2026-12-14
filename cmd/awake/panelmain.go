@@ -1,66 +1,22 @@
 package main
 
-// main.go — AgentAwake 托盘应用
+// panelmain.go — 托盘模式：从原来的 panel\main.go 合并进来
 //
-// 托盘图标只做最简单的事：显示状态色 + 左键打开面板。
-// 所有设置（任务胶囊位置、显示开关、自带任务时长默认值……）都在面板 GUI 里。
-//
-// 性能：状态轮询直接读租约 JSON + 注册表，不启动任何子进程；
-// 只有点击按钮（申请/释放/停止）时才调用 awake.exe CLI。
-
-//go:generate go-winres make --in winres/winres.json --out rsrc
-// 改图标（icon.ico）或 winres/manifest.xml 后跑一次 `go generate`，
-// 会重写 rsrc_windows_*.syso。清单里的 PerMonitorV2 别降回 system，
-// 否则面板搬到缩放不同的显示器上会被位图拉伸，看着发虚。
+// 原来 panel.exe 是独立的 GUI 程序，靠拉起 awake.exe 子进程执行动作；
+// 合并成一个 exe 之后，托盘就是同一个进程的「无子命令」模式：
+//   · 先 detachConsole()，双击时控制台黑窗立刻消失
+//   · 单实例锁与原来一致（同一个 AgentAwake 名）
+//   · 动作直接调用 dispatch()，不再创建子进程
 
 import (
-	"context"
 	"fmt"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 	"unsafe"
 
 	"github.com/egoist/mygo"
 )
-
-// cliPath 命令行程序的位置：优先找和面板同目录的兄弟目录，其次 PATH。
-// 不写死任何盘符——项目搬到哪都能用。
-func cliPath() string {
-	if p, err := os.Executable(); err == nil {
-		dir := filepath.Dir(p)
-		for _, cand := range []string{
-			filepath.Join(dir, "awake.exe"),               // 同一目录
-			filepath.Join(filepath.Dir(dir), "awake.exe"), // panel\ 上一级（项目根）
-		} {
-			if st, err := os.Stat(cand); err == nil && !st.IsDir() {
-				return cand
-			}
-		}
-	}
-	return "awake.exe" // 退化成 PATH 查找
-}
-
-// ---------- CLI（仅动作时调用） ----------
-
-func runCLI(args ...string) (string, error) {
-	cli := cliPath()
-	dbg("runCLI %s %s", cli, strings.Join(args, " "))
-	// 带超时：命令卡住时界面不会一直转圈
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, cli, args...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{
-		HideWindow:    true,
-		CreationFlags: 0x08000000, // CREATE_NO_WINDOW
-	}
-	out, err := cmd.CombinedOutput()
-	dbg("runCLI done err=%v out=%s", err, strings.TrimSpace(string(out)))
-	return string(out), err
-}
 
 // ---------- 应用 ----------
 
@@ -89,6 +45,7 @@ type app struct {
 	debugToast      string    // 视觉验收用：启动时弹一条 toast
 	pendingSettings bool      // 已请求切到设置页，前端轮询时消费
 	shownAt         time.Time // 面板打开时刻，用于过滤开窗瞬间的误触
+	updateOpen      bool      // 更新卡片是否展开（展开时状态页要长高）
 }
 
 type panelPage int
@@ -118,29 +75,26 @@ func (a *app) update(fn func()) {
 	})
 }
 
-func main() {
-	cliOK = cliFound()
+// ---------- CLI（仅动作时调用） ----------
+//
+// 合并成一个 exe 之后，面板不再拉起 awake.exe 子进程，而是直接调用本进程的
+// dispatch：少了进程创建与管道往返，也不会再出现「找不到 awake.exe」。
 
+func runCLI(args ...string) (string, error) {
+	dbg("runCLI %s", strings.Join(args, " "))
+	out, err := dispatch(args)
+	dbg("runCLI done err=%v out=%s", err, strings.TrimSpace(out))
+	return out, err
+}
+
+// runPanel 以托盘模式运行。startPage 是启动时要打开的页面（"" / "settings" / "log"）。
+func runPanel(startPage string) {
 	a := &app{}
 	a.cfg = loadPanelConfig()
 	a.snap = readSnapshot()
-
-	// --panel：启动时直接打开面板（也方便快捷方式/命令行调用）
-	// --log / --settings：启动时直接进对应页（托盘菜单与验收用）
-	openOnStart := false
 	a.debugToast = os.Getenv("AGENTAWAKE_DEMO_TOAST")
-	for _, arg := range os.Args[1:] {
-		switch strings.ToLower(arg) {
-		case "--panel", "-panel":
-			openOnStart = true
-		case "--settings", "-settings":
-			openOnStart = true
-			a.startPage = "settings"
-		case "--log", "-log", "--history", "-history":
-			openOnStart = true
-			a.startPage = "log"
-		}
-	}
+	a.startPage = startPage
+	dbg("runPanel startPage=%q theme=%q", startPage, a.cfg.Theme)
 
 	// 单实例：面板、托盘、任务栏胶囊都只应该有一份。
 	mygo.App.SetName("AgentAwake")
@@ -200,11 +154,18 @@ func main() {
 		a.ensureBar()
 		logf("panel", "面板启动 %s：胶囊=%s", buildStamp(), a.barModeText())
 
-		if openOnStart {
+		if a.startPage != "" {
 			a.showPanel()
 		}
+		// startPage 为 "status" 时也打开：那是用户显式敲了 awake panel。
 
 		go a.pollLoop()
+
+		// 更新检查：恢复「跳过此版本」，再按设置决定要不要后台查。
+		up.loadSkipped(a.cfg.SkippedUpdate)
+		if a.cfg.AutoCheckUpdate {
+			go up.loop()
+		}
 	})
 
 	if err := mygo.App.Run(); err != nil {
@@ -215,55 +176,37 @@ func main() {
 	}
 }
 
-// wantsSettings 判断转交过来的命令行是否要求直接打开设置页
+// wantsSettings 判断转交过来的命令行是否要求直接打开设置页。
+// 第二个实例收到的参数可能已经被剥掉前导横线（走的是内部的 "settings"），
+// 两种写法都要认。
 func wantsSettings(args []string) bool {
 	for _, arg := range args {
-		if arg == "--settings" || arg == "-settings" {
+		if strings.ToLower(strings.TrimLeft(arg, "-")) == "settings" {
 			return true
 		}
 	}
 	return false
 }
 
-// cliOK 面板启动时 awake.exe 是否可见。找不到时在状态页提示，
-// 而不是让按钮静默失败。
-var cliOK bool
-
-func cliFound() bool {
-	p := cliPath()
-	if st, err := os.Stat(p); err == nil && !st.IsDir() {
-		return true
+// argsAfterPanel 把托盘相关的开关折成启动页面。
+// 两种来源都要认：parseArgs 把 `--settings` 折成 `settings` 放进 trayFlag，
+// 而 `awake panel --settings` 的 pos 里还带着原始写法。
+// 注意 `panel` 本身只是「打开托盘」，不能一看到它就返回，否则同一条命令后面的
+// --settings 会被漏掉。
+func argsAfterPanel(args []string) string {
+	page := "status"
+	for _, arg := range args {
+		switch strings.ToLower(strings.TrimLeft(arg, "-")) {
+		case "settings":
+			return "settings"
+		case "log", "history":
+			page = "log"
+		}
 	}
-	_, err := exec.LookPath(p)
-	return err == nil
+	return page
 }
 
 // pollLoop 只读本地文件与注册表，开销是微秒级；2 秒一次足够
-// version 版本号：发布构建用 -ldflags "-X main.version=v0.1.0" 注入；
-// 本地 go build 不注入时就是 dev，面板右上角与托盘提示都显示它。
-var version = "dev"
-
-// buildStamp 返回展示用的版本标记：发布版是 v0.1.0，开发版退化成
-// 可执行文件的写入时间（如 1116-1530），一样能对上「你看到的是哪一版」。
-func buildStamp() string {
-	if version != "dev" {
-		return version
-	}
-	return stampFromExe()
-}
-
-func stampFromExe() string {
-	p, err := os.Executable()
-	if err != nil {
-		return "dev"
-	}
-	st, err := os.Stat(p)
-	if err != nil {
-		return "dev"
-	}
-	return st.ModTime().Format("0102-1504")
-}
-
 func (a *app) pollLoop() {
 	last := a.snap
 	for {
@@ -286,34 +229,25 @@ func (a *app) pollLoop() {
 	}
 }
 
-// sameSnapshot 判断两次状态是否一致（只比会影响界面显示的部分）
-func sameSnapshot(a, b snapshot) bool {
-	if a.Holding != b.Holding || len(a.Leases) != len(b.Leases) || a.Err != b.Err {
-		return false
+// buildStamp 返回展示用的版本标记：发布版是 v0.1.0，开发版退化成
+// 可执行文件的写入时间（如 1116-1530），一样能对上「你看到的是哪一版」。
+func buildStamp() string {
+	if version != "dev" {
+		return version
 	}
-	if a.Power != b.Power || a.SupervisorPID != b.SupervisorPID {
-		return false
+	return stampFromExe()
+}
+
+func stampFromExe() string {
+	p, err := os.Executable()
+	if err != nil {
+		return "dev"
 	}
-	for i := range a.Leases {
-		x, y := a.Leases[i], b.Leases[i]
-		// 比 leaseDetailText 用到的字段：详情文本变了必须让界面跟着刷新
-		if x.ID != y.ID || x.Active != y.Active || x.Name != y.Name || x.Mode != y.Mode ||
-			x.Key != y.Key || x.Remaining != y.Remaining ||
-			x.PID != y.PID || x.ProcessName != y.ProcessName || x.MaxUntil != y.MaxUntil {
-			return false
-		}
-		// 定时租约的剩余时间：平时按分钟比较，最后一分钟按秒，倒计时才动
-		if x.Mode == "deadline" {
-			if x.Remaining < 2*time.Minute || y.Remaining < 2*time.Minute {
-				if int(x.Remaining.Seconds()) != int(y.Remaining.Seconds()) {
-					return false
-				}
-			} else if int(x.Remaining.Minutes()) != int(y.Remaining.Minutes()) {
-				return false
-			}
-		}
+	st, err := os.Stat(p)
+	if err != nil {
+		return "dev"
 	}
-	return true
+	return st.ModTime().Format("0102-1504")
 }
 
 func trayIcon(s snapshot) []byte {
@@ -331,6 +265,7 @@ func trayTip(s snapshot) string {
 	}
 	return "AgentAwake " + buildStamp() + "：空闲"
 }
+
 
 // ---------- 面板窗口 ----------
 
@@ -549,4 +484,34 @@ func (a *app) statusLabel() string {
 		return "保持中"
 	}
 	return "空闲"
+}
+
+// sameSnapshot 判断两次状态是否一致（只比会影响界面显示的部分）
+func sameSnapshot(a, b snapshot) bool {
+	if a.Holding != b.Holding || len(a.Leases) != len(b.Leases) || a.Err != b.Err {
+		return false
+	}
+	if a.Power != b.Power || a.SupervisorPID != b.SupervisorPID {
+		return false
+	}
+	for i := range a.Leases {
+		x, y := a.Leases[i], b.Leases[i]
+		// 比 leaseDetailText 用到的字段：详情文本变了必须让界面跟着刷新
+		if x.ID != y.ID || x.Active != y.Active || x.Name != y.Name || x.Mode != y.Mode ||
+			x.Key != y.Key || x.Remaining != y.Remaining ||
+			x.PID != y.PID || x.ProcessName != y.ProcessName || x.MaxUntil != y.MaxUntil {
+			return false
+		}
+		// 定时租约的剩余时间：平时按分钟比较，最后一分钟按秒，倒计时才动
+		if x.Mode == "deadline" {
+			if x.Remaining < 2*time.Minute || y.Remaining < 2*time.Minute {
+				if int(x.Remaining.Seconds()) != int(y.Remaining.Seconds()) {
+					return false
+				}
+			} else if int(x.Remaining.Minutes()) != int(y.Remaining.Minutes()) {
+				return false
+			}
+		}
+	}
+	return true
 }

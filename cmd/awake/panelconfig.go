@@ -20,15 +20,14 @@ type panelConfig struct {
 	PanelY      int    `json:"panelY"`
 	AgentPrompt string `json:"agentPrompt"` // 自定义的 agent 提示词；空 = 内置默认
 	Theme       string `json:"theme"`       // 面板主题：dark（默认）/ light
-}
-
-func panelConfigPath() string {
-	return filepath.Join(dataDir(), "panel.json")
+	SkippedUpdate string `json:"skippedUpdate"` // 用户点过「跳过此版本」的版本号
+	AutoCheckUpdate bool `json:"autoCheckUpdate"` // 自动检查更新（默认开）
 }
 
 func defaultConfig() panelConfig {
 	// 默认暗色：用户没选过时不要跟随系统亮色，保持一致。
-	return panelConfig{ShowBar: true, MaxHours: 12, Theme: "dark"}
+	// 自动检查更新默认开：这是「不用自己去 GitHub 找新版」的前提。
+	return panelConfig{ShowBar: true, MaxHours: 12, Theme: "dark", AutoCheckUpdate: true}
 }
 
 // normalizeTheme 把配置/接口传来的主题收敛到 dark / light，未知值一律按暗色。

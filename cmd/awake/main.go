@@ -17,6 +17,7 @@ package main
 //   awake stop
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -46,6 +47,7 @@ type options struct {
 	all          bool
 	jsonOut      bool
 	watchdog     bool
+	trayFlag     []string // --panel / --settings / --log：只对托盘模式有意义
 }
 
 func main() {
@@ -54,8 +56,20 @@ func main() {
 		fmt.Fprintln(os.Stderr, "参数错误:", err)
 		os.Exit(2)
 	}
+	// 合并成一个 exe 之后：没有子命令（双击 / 开机自启）就进托盘模式。
+	// 有子命令一律走命令行，保证 agent 在终端里的输出与退出码不受 GUI 影响。
+	// 控制台子系统的 exe 裸调用时 PowerShell 会正常等待，这正是 agent 需要的；
+	// 托盘模式先释放控制台，双击时那块黑窗口立刻消失。
 	if o.watchdog {
 		os.Exit(runWatchdog())
+	}
+	if len(pos) == 0 {
+		// 没有子命令：双击 / 开机自启 / `awake --settings` 都进托盘。
+		// 从终端里敲 `awake --settings` 时，用户期望立刻拿回提示符而不是被占住，
+		// 所以这里先脱离成独立进程，外壳马上返回。双击启动时父进程本来就已经
+		// 退出了，这次的「再拉一次」会被单实例锁挡下，代价只有一次进程创建。
+		relaunchDetached(trayArgs(o.trayFlag)...)
+		return
 	}
 
 	cmd := "status"
@@ -64,6 +78,11 @@ func main() {
 	}
 
 	switch cmd {
+	case "_tray":
+		// 内部：`awake panel` 脱离启动后真正进入托盘进程。
+		// 由 exeCommand 拉起，本来就没有控制台，不需要再 detach。
+		runPanel(argsAfterPanel(pos[1:]))
+		return
 	case "supervisor":
 		os.Exit(runSupervisor())
 	case "_probe":
@@ -74,6 +93,18 @@ func main() {
 			fmt.Printf("pid=%d ok=%v image=%q ticks=%d\n", n, ok, img, ticks)
 		}
 		fmt.Printf("self=%q supervisorRunning=%v\n", exePath(), supervisorRunning())
+	case "_checkupdate":
+		// 内部诊断：同步查一次更新，打印结果。不写状态、不碰界面。
+		// 排查「为什么没提示」和 CI 冒烟都用它。
+		os.Exit(runCheckUpdate())
+	case "_installupdate":
+		// 内部诊断：演练一遍下载+校验+解包，不替换、不退出。
+		// 配合 AGENTAWAKE_UPDATE_FEED 指向本地假发布源验证整条链路。
+		os.Exit(runInstallDryRun())
+	case "panel", "tray", "trayapp":
+		// 显示面板 / 托盘：同样是托盘模式，可以带 --settings / --log
+		relaunchDetached(append([]string{"panel"}, append(pos[1:], o.trayFlag...)...)...)
+		return
 	case "help", "-h", "--help", "?", "/?":
 		printHelp()
 	case "acquire", "lease", "hold":
@@ -98,6 +129,43 @@ func main() {
 		fmt.Println("可用命令: acquire | release | extend | heartbeat | status | history | stop | hold")
 		os.Exit(2)
 	}
+}
+
+// runInstallDryRun 演练下载+校验+解包（不替换），打印结果 JSON。
+func runInstallDryRun() int {
+	err := installUpdate(nil, true)
+	out := map[string]any{"current": version, "dryRun": true}
+	if err != nil {
+		out["error"] = err.Error()
+	} else {
+		out["ok"] = true
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	fmt.Println(string(b))
+	if err != nil {
+		return 1
+	}
+	return 0
+}
+
+// runCheckUpdate 同步检查一次更新并把结果打成 JSON（内部诊断用）。
+func runCheckUpdate() int {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+
+	out := map[string]any{"current": version}
+	rel, err := fetchLatestRelease(ctx)
+	if err != nil {
+		out["error"] = err.Error()
+	} else {
+		out["latest"] = rel.TagName
+		out["url"] = rel.HTMLURL
+		out["newer"] = cmpVersion(rel.TagName, version) > 0
+		out["notesChars"] = len(rel.Body)
+	}
+	b, _ := json.MarshalIndent(out, "", "  ")
+	fmt.Println(string(b))
+	return 0
 }
 
 // ---------- 参数 ----------
@@ -139,6 +207,10 @@ func parseArgs(args []string) (*options, []string, error) {
 		}
 
 		switch strings.ToLower(key) {
+		// 托盘相关的开关：不影响命令行语义，原样留给 argsAfterPanel 处理。
+		// 合并成一个 exe 之后它们也走同一个 parseArgs，所以必须认得。
+		case "panel", "settings", "log", "history-page", "tray":
+			o.trayFlag = append(o.trayFlag, strings.ToLower(key))
 		case "all":
 			o.all = true
 		case "json":

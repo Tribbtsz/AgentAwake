@@ -13,14 +13,13 @@
 （四周留白占边长 percentage，默认 0.8）→ LANCZOS 导出多尺寸 PNG 与多尺寸 ICO。
 
 产出（相对仓库根目录，直接覆盖）：
-    panel/assets/icon-{16,20,24,32,48,64,128,256,512}.png
-    panel/web/icon.png          面板标题栏用，256
-    panel/icon.ico              托盘/面板 exe 图标
-    cli/icon.ico                awake.exe 图标
+    cmd/awake/assets/icon-{16,20,24,32,48,64,128,256,512}.png
+    cmd/awake/web/icon.png      面板标题栏用，256
+    cmd/awake/icon.ico          托盘 / exe 图标
 
 写完还要重生成资源，否则 exe 里还是旧图标：
-    cd panel && go generate ./...            # 需要 go-winres
-    cd cli && go-winres simply --icon icon.ico
+    cd cmd\\awake && go generate ./...        # 需要 go-winres
+    cd cmd\\awake && go-winres simply --icon icon.ico
 """
 import os
 import sys
@@ -90,15 +89,14 @@ def main():
     canvas.paste(art, ((canvas_side - art.width) // 2, (canvas_side - art.height) // 2), art)
 
     for s in SIZES:
-        canvas.resize((s, s), Image.LANCZOS).save(os.path.join(root, "panel", "assets", "icon-%d.png" % s))
-    canvas.resize((256, 256), Image.LANCZOS).save(os.path.join(root, "panel", "web", "icon.png"))
+        canvas.resize((s, s), Image.LANCZOS).save(os.path.join(root, "cmd", "awake", "assets", "icon-%d.png" % s))
+    canvas.resize((256, 256), Image.LANCZOS).save(os.path.join(root, "cmd", "awake", "web", "icon.png"))
 
     ico = canvas.resize((256, 256), Image.LANCZOS)
-    for rel in (os.path.join("panel", "icon.ico"), os.path.join("cli", "icon.ico")):
-        ico.save(os.path.join(root, rel), format="ICO", sizes=ICO_SIZES)
+    ico.save(os.path.join(root, "cmd", "awake", "icon.ico"), format="ICO", sizes=ICO_SIZES)
 
     print("art %dx%d, canvas %d, margin %.2f%%" % (art.width, art.height, canvas_side, margin_pct))
-    print("写好了 PNG/ICO；记得重生成 syso：cd panel && go generate ./... ；cd cli && go-winres simply --icon icon.ico")
+    print("写好了 PNG/ICO；记得重生成 syso：cd cmd\\awake && go generate ./...")
     return 0
 
 

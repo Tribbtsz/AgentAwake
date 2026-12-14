@@ -1,6 +1,6 @@
 name: Release
 
-# 推 vX.Y.Z 标签时：测试 → 构建带版本号的两个 exe → 打 zip → 算 SHA256 → 发 GitHub Release
+# 推 vX.Y.Z 标签时：测试 → 构建带版本号的 awake.exe → 打 zip → 算 SHA256 → 发 GitHub Release
 on:
   push:
     tags:
@@ -20,25 +20,24 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: cli/go.mod
+          go-version-file: cmd/awake/go.mod
 
-      # 两个模块都要测：cli 与 panel 各自的 go.mod
       - name: Test
         shell: pwsh
         run: |
-          cd cli;   go test -count=1 ./...
-          cd ../panel; go test -count=1 ./...
+          cd cmd\awake
+          go vet ./...
+          go test -count=1 ./...
 
-      # 用构建参数传版本，避免 bat 解析 tag 字符串里的特殊字符
+      # 用构建参数传版本，避免 bat 解析 tag 字符串里的特殊字符。
+      # 单产物：awake.exe 同时是命令行和托盘，不再有 panel.exe。
       - name: Build
         shell: pwsh
         env:
           VERSION: ${{ github.ref_name }}
         run: |
-          cd cli
-          go build -trimpath -ldflags "-s -w -X main.version=$env:VERSION" -o ..\awake.exe .
-          cd ..\panel
-          go build -trimpath -ldflags "-H=windowsgui -s -w -X main.version=$env:VERSION" -o ..\panel.exe .
+          cd cmd\awake
+          go build -trimpath -ldflags "-s -w -X main.version=$env:VERSION" -o ..\..\awake.exe .
 
       - name: Package
         shell: pwsh
@@ -46,13 +45,28 @@ jobs:
           VERSION: ${{ github.ref_name }}
         run: |
           New-Item -ItemType Directory dist\AgentAwake | Out-Null
-          Copy-Item awake.exe, panel.exe, README.md, LICENSE, AGENTS.md dist\AgentAwake\
+          Copy-Item awake.exe, README.md, LICENSE, AGENTS.md dist\AgentAwake\
           Copy-Item docs\design.md dist\AgentAwake\DESIGN.md
           Compress-Archive -Path dist\AgentAwake -DestinationPath "AgentAwake-$env:VERSION-windows-x64.zip"
           # 校验和让用户能核对下载完整性；Scoop/winget 等分发渠道也需要它
           $h = (Get-FileHash "AgentAwake-$env:VERSION-windows-x64.zip" -Algorithm SHA256).Hash.ToLower()
           "$h  AgentAwake-$env:VERSION-windows-x64.zip" | Out-File "checksums-sha256.txt" -Encoding ascii
           Get-Content checksums-sha256.txt
+
+      # 自动更新签名：对 zip 的 SHA-256 摘要签名，程序内置公钥验签。
+      # 私钥只放在仓库 Secret（AGENTAWAKE_UPDATE_PRIVATE_KEY），不要进仓库。
+      # 还没设置 Secret 时跳过并警告：那一版客户端会拒绝更新并提示缺签名。
+      - name: Sign update package
+        shell: pwsh
+        env:
+          VERSION: ${{ github.ref_name }}
+          AGENTAWAKE_UPDATE_PRIVATE_KEY: ${{ secrets.AGENTAWAKE_UPDATE_PRIVATE_KEY }}
+        run: |
+          if (-not $env:AGENTAWAKE_UPDATE_PRIVATE_KEY) {
+            Write-Warning "AGENTAWAKE_UPDATE_PRIVATE_KEY 未设置，跳过签名：客户端将拒绝更新到这一版"
+            exit 0
+          }
+          go run ./tools/signrelease/main.go -in "AgentAwake-$env:VERSION-windows-x64.zip" -out update.sig
 
       - name: Release
         shell: pwsh
@@ -78,7 +92,7 @@ jobs:
 
           ## 下载
 
-          - **AgentAwake-$env:VERSION-windows-x64.zip** — 解压到任意目录，双击 ``panel.exe``。
+          - **AgentAwake-$env:VERSION-windows-x64.zip** — 解压到任意目录，双击 ``awake.exe``。
 
           校验（PowerShell）：
 
@@ -90,12 +104,16 @@ jobs:
 
           ## 安装
 
-          解压后双击 ``panel.exe``（托盘常驻）；``awake.exe`` 供命令行 / agent 调用。
+          解压后双击 ``awake.exe`` 就是托盘常驻面板；同一个文件也是命令行，
+          供 agent 调用（``awake acquire ...``）。
+          从旧版本升级：``panel.exe`` 不再需要，直接删掉即可（新版已合并成一个 exe）。
           详细用法见仓库 README。
 
           **注意**：安装包未做代码签名，首次运行如遇 SmartScreen 提示，
           选「更多信息 → 仍要运行」；也可自行从源码构建（``build.cmd``）。
           "@ | Out-File release-notes.md -Encoding utf8
-          gh release create "$env:VERSION" "AgentAwake-$env:VERSION-windows-x64.zip" checksums-sha256.txt `
+          $files = @("AgentAwake-$env:VERSION-windows-x64.zip", "checksums-sha256.txt")
+          if (Test-Path update.sig) { $files += "update.sig" }
+          gh release create "$env:VERSION" $files `
             --title "AgentAwake $env:VERSION" `
             --notes-file release-notes.md

@@ -1,4 +1,4 @@
-module panel
+module agentawake
 
 go 1.27.4
 

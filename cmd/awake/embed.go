@@ -20,9 +20,9 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+// kernel32 在 win.go 已经声明过，这里不再重复。
 var (
 	user32                           = windows.NewLazySystemDLL("user32.dll")
-	kernel32                         = windows.NewLazySystemDLL("kernel32.dll")
 	gdi32                            = windows.NewLazySystemDLL("gdi32.dll")
 	shell32                          = windows.NewLazySystemDLL("shell32.dll")
 	procSHQueryUserNotificationState = shell32.NewProc("SHQueryUserNotificationState")

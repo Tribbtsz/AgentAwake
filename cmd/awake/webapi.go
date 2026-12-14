@@ -13,6 +13,7 @@ import (
 	"embed"
 	"fmt"
 	"io/fs"
+	"os/exec"
 	"strings"
 	"time"
 
@@ -68,10 +69,44 @@ type stateDTO struct {
 	Theme        string     `json:"theme"` // dark（默认）/ light
 	WantSettings bool       `json:"wantSettings"`
 	Build        string     `json:"build"`
+	Update       updateDTO  `json:"update"`
+	AutoCheck    bool       `json:"autoCheckUpdate"`
 }
 
 // Api 暴露给界面
 type Api struct{ a *app }
+
+// updateDTO 是 updateState 发到前端的形态（字段名与 app.js 对齐）。
+type updateDTO struct {
+	Available bool   `json:"available"`
+	Version   string `json:"version"`
+	Notes     string `json:"notes"`
+	URL       string `json:"url"`
+	CheckedAt string `json:"checkedAt"`
+	Error     string `json:"error"`
+	Manual    bool   `json:"manual"`
+
+	Installing   bool   `json:"installing"`
+	Progress     int    `json:"progress"`
+	Stage        string `json:"stage"`
+	InstallError string `json:"installError"`
+}
+
+func toUpdateDTO(s updateState) updateDTO {
+	return updateDTO{
+		Available:    s.Available,
+		Version:      s.Version,
+		Notes:        s.Notes,
+		URL:          s.URL,
+		CheckedAt:    s.CheckedAt,
+		Error:        s.Error,
+		Manual:       s.Manual,
+		Installing:   s.Installing,
+		Progress:     s.Progress,
+		Stage:        s.Stage,
+		InstallError: s.InstallError,
+	}
+}
 
 func (api Api) State() stateDTO {
 	if api.a == nil {
@@ -93,6 +128,8 @@ func (api Api) State() stateDTO {
 			Theme:        normalizeTheme(a.cfg.Theme),
 			WantSettings: a.pendingSettings,
 			Build:        buildStamp(),
+			AutoCheck:    a.cfg.AutoCheckUpdate,
+			Update:       toUpdateDTO(updateSnapshot()),
 			Leases:       make([]leaseDTO, 0, len(s.Leases)),
 		}
 		a.pendingSettings = false
@@ -337,6 +374,9 @@ func (api Api) FitHeight(h int) bool {
 func (a *app) statusHeight() int {
 	n := len(a.snap.Leases) + a.reservedRows
 	h := 352 + n*64
+	if a.updateOpen {
+		h += 172 // 更新卡片占的高度，不加的话会把手动定时那一行挤出窗口
+	}
 	if h > panelMaxHeight {
 		h = panelMaxHeight
 	}
@@ -424,8 +464,81 @@ func (api Api) finish(out string, err error, reserved bool) error {
 	return err
 }
 
-func (api Api) SetOffset(px int) bool {
+// ---------- 更新 ----------
+
+// CheckUpdate 手动检查一次。结果是异步的：界面轮询 State 取回。
+// 返回 true 表示这次请求已被受理（重复点击会被忽略）。
+func (api Api) CheckUpdate() bool {
+	go up.check(true)
+	return true
+}
+
+// SkipUpdate 跳过指定版本：不再提示，直到出现更新版本。
+func (api Api) SkipUpdate(ver string) bool {
+	if ver == "" {
+		return false
+	}
 	return onUI(func() bool {
+		api.a.cfg.SkippedUpdate = ver
+		savePanelConfig(api.a.cfg)
+		up.setSkipped(ver)
+		return true
+	})
+}
+
+// SetAutoCheckUpdate 开关自动检查更新。
+func (api Api) SetAutoCheckUpdate(v bool) bool {
+	return onUI(func() bool {
+		api.a.cfg.AutoCheckUpdate = v
+		savePanelConfig(api.a.cfg)
+		return true
+	})
+}
+
+// InstallUpdate 点「立即更新」后在后台下载并替换。进度由轮询 State 带回。
+// 替换成功后脚本会拉起新版，本进程随后退出，不需要前端再做什么。
+func (api Api) InstallUpdate() bool {
+	if up.snapshot().Installing {
+		return false
+	}
+	go func() {
+		_ = installUpdate(api.a, false)
+	}()
+	return true
+}
+
+// OpenReleasePage 在默认浏览器里打开发布页（用户选择自己下载时用）。
+func (api Api) OpenReleasePage(url string) bool {
+	if url == "" {
+		url = "https://github.com/" + updateRepo + "/releases/latest"
+	}
+	// 只允许 http(s)：这个参数来自网络，不能让它变成任意命令。
+	if !strings.HasPrefix(url, "https://") && !strings.HasPrefix(url, "http://") {
+		return false
+	}
+	if err := exec.Command("rundll32.exe", "url.dll,FileProtocolHandler", url).Start(); err != nil {
+		dbg("打开发布页失败: %v", err)
+		return false
+	}
+	return true
+}
+
+// SetUpdateOpen 更新卡片展开/收起时同步窗口高度（状态页）。
+func (api Api) SetUpdateOpen(open bool) bool {
+	if api.a == nil {
+		return false
+	}
+	return onUI(func() bool {
+		if api.a.updateOpen == open {
+			return true
+		}
+		api.a.updateOpen = open
+		api.a.fitPanel()
+		return true
+	})
+}
+
+func (api Api) SetOffset(px int) bool {	return onUI(func() bool {
 		api.a.cfg.OffsetX = clampInt(px, -1400, 1400)
 		savePanelConfig(api.a.cfg)
 		api.a.applyPosition()

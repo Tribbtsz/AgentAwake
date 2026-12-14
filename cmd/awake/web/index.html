@@ -10,14 +10,30 @@
   <div class="app">
     <header class="titlebar" style="--app-region: drag">
       <img class="titlebar-icon" src="icon.png" alt="" />
-      <span class="titlebar-name">AgentAwake</span>
-      <span class="titlebar-build" id="buildTag"></span>
+      <span class="titlebar-name" id="appName">AgentAwake</span>
+      <button class="titlebar-update" id="updateBtn" hidden title="有新版本可用"></button>
       <div class="spacer"></div>
       <button class="ghost" id="copyPromptBtn" title="复制给 agent 的使用说明">复制提示词</button>
       <button class="ghost" id="navLogBtn">日志</button>
       <button class="ghost" id="navBtn">设置</button>
       <button class="ghost close" id="closeBtn" title="关闭">✕</button>
     </header>
+
+    <!-- 更新卡片：只在新版本可用时展开 -->
+    <section class="update-card" id="updateCard" hidden>
+      <div class="update-head">
+        <strong id="updateTitle">有新版本</strong>
+      </div>
+      <p class="muted update-notes" id="updateNotes"></p>
+      <p class="update-progress" id="updateProgress" hidden></p>
+      <div class="update-bar" id="updateBar" hidden><div class="update-bar-fill" id="updateBarFill"></div></div>
+      <p class="update-error" id="updateError" hidden></p>
+      <div class="update-actions">
+        <button class="btn small" id="updateLater">稍后</button>
+        <button class="btn small" id="updateSkip">跳过此版本</button>
+        <button class="btn small primary" id="updateDownload">立即更新</button>
+      </div>
+    </section>
 
     <main id="pageStatus">
       <div class="alert" id="alert" hidden>
@@ -68,7 +84,29 @@
     </main>
 
     <main id="pageSettings" hidden>
-      <h2 class="page-title">设置</h2>
+      <h2 class="page-title">
+        <span>设置</span>
+        <span class="version-tag" id="versionTag"></span>
+      </h2>
+
+      <div class="card row">
+        <div class="grow">
+          <div class="setting-head"><span>自动检查更新</span></div>
+          <p class="muted hint" id="updateHint">启动后检查一次，之后每天一次</p>
+        </div>
+        <label class="switch">
+          <input type="checkbox" id="autoUpdateSwitch" aria-label="自动检查更新" />
+          <span class="track"><span class="knob"></span></span>
+        </label>
+      </div>
+
+      <div class="card row">
+        <div class="grow">
+          <div class="setting-head"><span>当前版本</span></div>
+          <p class="muted hint" id="updateStatus">还没有检查过</p>
+        </div>
+        <button class="btn small" id="checkUpdateBtn">检查</button>
+      </div>
 
       <div class="card">
         <div class="setting-head">

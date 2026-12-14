@@ -85,6 +85,8 @@ function showPage(name) {
     $('logList').scrollTop = 0;
     loadLog(); // 进页立刻拉，不等 1 秒轮询
   }
+  // 更新卡片只属于状态页：切页时立刻按新页面重算，不等下一次轮询。
+  if (lastState) renderUpdate(lastState);
 }
 
 // fitSettingsWindow 量出设置页的自然高度，交给主进程把窗口调到刚好放下。
@@ -390,12 +392,13 @@ function setText(el, value) {
 const offsetText = (v) => (v > 0 ? '+' : '') + v + ' px';
 
 function render(s) {
+  lastState = s;
   const dot = $('dot');
   const dotClass = 'dot' + (s.holding ? ' on' : (s.error ? ' err' : ''));
   if (dot.className !== dotClass) dot.className = dotClass;
   setText($('statusLabel'), s.label);
   setText($('statusSub'), s.sub);
-  if (s.build) setText($('buildTag'), '· ' + s.build);
+  renderUpdate(s);
 
   // 后端报错时显示提醒条（用户可关闭；错误内容变了要重新提醒）
   if (s.error) {
@@ -433,8 +436,143 @@ function render(s) {
   if (Date.now() >= themeHeldUntil) applyTheme(s.theme);
 }
 
-function renderChips(s) {
-  const box = $('powerChips');
+// ---------- 更新 ----------
+//
+// 界面只负责展示与发起检查；下载与替换不在这一版里（见 update.go 的说明）。
+// 标题栏的入口只在真的有新版本时出现，平时标题栏和以前一模一样。
+
+let updateDismissed = false; // 用户点了「稍后」：本次运行不再自动展开卡片
+let updateSig = '';          // 上次渲染的签名，避免每秒重写 DOM
+let lastState = null;        // 最近一次渲染的状态，供按钮回读版本号
+let updateOpenSent = false;  // 已同步给后端的卡片展开状态（避免每秒重复调用）
+
+function renderUpdate(s) {
+  const u = s.update || {};
+  const btn = $('updateBtn');
+  const card = $('updateCard');
+  const ver = $('versionTag');
+
+  // 设置页标题右侧的版本号
+  if (s.build) setText(ver, s.build);
+
+  // 标题栏入口：有新版本时程序名让位，只留图标 + 更新胶囊，省横向空间；
+  // 没有新版本时恢复程序名，标题栏和以前一模一样。
+  const nameEl = $('appName');
+  if (u.available && u.version) {
+    btn.hidden = false;
+    if (nameEl) nameEl.hidden = true;
+    setText(btn, '更新到 ' + u.version);
+  } else {
+    btn.hidden = true;
+    if (nameEl) nameEl.hidden = false;
+  }
+
+  // 卡片只出现在状态页：设置页/日志页有自己的内容，别再挤一条横幅。
+  // 用户点标题栏的更新入口时，如果不在状态页，先切回去再展开。
+  const showCard = !!(u.available && u.version && !updateDismissed && page === 'status');
+  card.hidden = !showCard;
+  // 卡片展开时把窗口长高（不然手动定时那一行会被挤出窗口），收起时恢复。
+  if (showCard !== updateOpenSent) {
+    updateOpenSent = showCard;
+    call('SetUpdateOpen', showCard).catch(() => {});
+  }
+  if (showCard) {
+    const sig = [u.version, u.notes || '', u.url || ''].join('\u0000');
+    if (sig !== updateSig) {
+      updateSig = sig;
+      setText($('updateTitle'), u.version + ' 可用');
+      renderNotes($('updateNotes'), u.notes || '');
+      card.dataset.url = u.url || '';
+    }
+    // 安装进度与失败原因：进度在卡片里一行字，失败原因停在卡片里而不是一闪而过
+    const prog = $('updateProgress');
+    const bar = $('updateBar');
+    if (u.installing) {
+      prog.hidden = false;
+      bar.hidden = false;
+      $('updateBarFill').style.width = (u.progress || 0) + '%';
+      setText(prog, (u.stage || '正在更新…') + (u.progress > 0 ? ' ' + u.progress + '%' : ''));
+    } else {
+      prog.hidden = true;
+      bar.hidden = true;
+    }
+    const errEl = $('updateError');
+    if (u.installError) {
+      errEl.hidden = false;
+      setText(errEl, u.installError);
+    } else {
+      errEl.hidden = true;
+    }
+    const busy = !!u.installing;
+    $('updateDownload').disabled = busy;
+    $('updateSkip').disabled = busy;
+    $('updateLater').disabled = busy;
+    setText($('updateDownload'), busy ? '更新中…' : '立即更新');
+  }
+
+  // 设置页的检查状态文案
+  const status = $('updateStatus');
+  if (u.installing) {
+    setText(status, (u.stage || '正在更新…') + (u.progress > 0 ? ' ' + u.progress + '%' : ''));
+  } else if (u.installError) {
+    setText(status, '更新失败：' + u.installError);
+  } else if (u.error) {
+    setText(status, u.error);
+  } else if (u.available && u.version) {
+    setText(status, '发现新版本 ' + u.version);
+  } else if (u.checkedAt) {
+    setText(status, '已是最新 · ' + u.checkedAt + ' 检查');
+  } else {
+    setText(status, '还没有检查过');
+  }
+  $('autoUpdateSwitch').checked = s.autoCheckUpdate !== false;
+}
+
+// renderNotes 把发布说明的 Markdown 原文压成轻量排版。
+//
+// 说明来自 GitHub API（网络数据），所以一律用 textContent 写入，
+// 不拼 innerHTML——发布说明里出现尖括号也不会变成标签。
+// 只认三种行：## 标题、- 条目、其它正文；其余语法原样当文字。
+function renderNotes(box, text) {
+  box.textContent = '';
+  const lines = String(text || '').split(/\r?\n/);
+  let any = false;
+  for (const raw of lines) {
+    const line = raw.trimEnd();
+    if (!line.trim()) {
+      const gap = document.createElement('div');
+      gap.className = 'n-gap';
+      box.appendChild(gap);
+      continue;
+    }
+    let el;
+    if (/^#{1,6}\s+/.test(line)) {
+      el = document.createElement('div');
+      el.className = 'n-h';
+      el.textContent = line.replace(/^#{1,6}\s+/, '');
+    } else if (/^[-*]\s+/.test(line)) {
+      el = document.createElement('div');
+      el.className = 'n-li';
+      const span = document.createElement('span');
+      span.textContent = line.replace(/^[-*]\s+/, '');
+      el.appendChild(span);
+    } else {
+      el = document.createElement('div');
+      el.className = 'n-p';
+      el.textContent = line;
+    }
+    box.appendChild(el);
+    any = true;
+  }
+  if (!any) {
+    const el = document.createElement('div');
+    el.className = 'n-p';
+    el.textContent = '本次更新包含修复与改进。';
+    box.appendChild(el);
+  }
+}
+
+function renderChips(s) {  const box = $('powerChips');
   const items = [
     ['sleep', '睡眠', s.sleep],
     ['hibernate', '休眠', s.hibernate],
@@ -637,6 +775,46 @@ maxHoursRange.addEventListener('input', (e) => {
 maxHoursRange.addEventListener('change', async (e) => {
   await call('SetMaxHours', Number(e.target.value));
   refresh();
+});
+
+// ---------- 更新：交互 ----------
+$('updateBtn').onclick = () => {
+  // 不在状态页时先切回去，卡片才有地方展开。
+  if (page !== 'status') showPage('status');
+  const card = $('updateCard');
+  card.hidden = !card.hidden;
+  updateDismissed = card.hidden;
+};
+$('updateLater').onclick = () => { $('updateCard').hidden = true; updateDismissed = true; };
+$('updateSkip').onclick = async () => {
+  const u = (lastState && lastState.update) || {};
+  if (u.version) {
+    try { await call('SkipUpdate', u.version); } catch {}
+  }
+  $('updateCard').hidden = true;
+  updateDismissed = true;
+  toast('这个版本不再提示');
+};
+$('updateDownload').onclick = async () => {
+  // 面板内直接更新：下载、校验、替换、重启都在本进程完成，不去打开浏览器。
+  try {
+    const ok = await call('InstallUpdate');
+    if (!ok) toast('更新已在进行中');
+  } catch {
+    toast('更新启动失败');
+  }
+};
+$('checkUpdateBtn').onclick = async () => {
+  toast('正在检查更新…');
+  try { await call('CheckUpdate'); } catch (e) {
+    toast('检查失败');
+  }
+  // 结果由轮询带回，1 秒内刷新
+  setTimeout(refresh, 1200);
+};
+$('autoUpdateSwitch').addEventListener('change', async (e) => {
+  await call('SetAutoCheckUpdate', e.target.checked);
+  toast(e.target.checked ? '已开启自动检查' : '已关闭自动检查');
 });
 
 // ---------- 轮询 ----------

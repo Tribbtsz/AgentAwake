@@ -16,7 +16,7 @@ func newTestApp() *app {
 		snap: snapshot{
 			Holding: false,
 			Leases:  nil,
-			Power: powerValues{
+			Power: panelPower{
 				SleepAC:   300,
 				SleepDC:   300,
 				HibAC:     1200,

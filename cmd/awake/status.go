@@ -8,24 +8,20 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"sort"
 	"time"
 
-	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 // ---------- 路径 ----------
+//
+// dataDir / logPath / panelConfigPath / runtimePath / logf 与 cli 那边是同一份
+// 定义（读写同一批 %LOCALAPPDATA%\AgentAwake 文件），合并后只保留 cage.go 那份。
 
-func dataDir() string {
-	return filepath.Join(os.Getenv("LOCALAPPDATA"), "AgentAwake")
-}
-
-func leasesDir() string   { return filepath.Join(dataDir(), "leases") }
-func runtimePath() string { return filepath.Join(dataDir(), "runtime.json") }
+func leasesDir() string { return filepath.Join(dataDir(), "leases") }
 
 // ---------- 数据结构（与 cli 的租约 schema 对齐） ----------
 
@@ -52,7 +48,10 @@ type leaseView struct {
 	StateText string // active | deadline | process-exited | released | ...
 }
 
-type powerValues struct {
+// panelPower 面板展示用的电源读数（-1 表示读不到）。
+// 和 cli 的 powerValues（只有 AC/DC 两项）不是一回事：面板要同时展示
+// 睡眠/休眠/熄屏三组，所以单独一个类型。
+type panelPower struct {
 	SleepAC    int
 	SleepDC    int
 	HibAC      int
@@ -65,7 +64,7 @@ type powerValues struct {
 type snapshot struct {
 	Holding       bool
 	Leases        []leaseView
-	Power         powerValues
+	Power         panelPower
 	SupervisorPID int
 	WatchdogTask  bool
 	Err           string
@@ -148,55 +147,15 @@ func evaluateLease(l lease, now time.Time) (state string, active bool, remaining
 	}
 }
 
-// processAlive 判断进程是否存活；pidStart 用来防 PID 复用
-func processAlive(pid int, pidStart int64) bool {
-	const PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-	h, err := windows.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
-	if err != nil {
-		return false
-	}
-	defer windows.CloseHandle(h)
-	if pidStart != 0 {
-		var creation, exit, kernel, user windows.Filetime
-		if err := windows.GetProcessTimes(h, &creation, &exit, &kernel, &user); err == nil {
-			// PowerShell 的 StartTime.ToUniversalTime().Ticks 是 100ns 单位
-			ticks := creation.Nanoseconds() / 100
-			if ticks != pidStart {
-				return false
-			}
-		}
-	}
-	return true
-}
+// processAlive 复用 cli 的 window.go 实现（同一个 PID 复用判定）。
 
-func readRuntime() (pid int, mode string) {
-	b, err := os.ReadFile(runtimePath())
-	if err != nil {
-		return 0, ""
-	}
-	var rt struct {
-		SupervisorPID int    `json:"supervisorPid"`
-		Mode          string `json:"mode"`
-	}
-	if json.Unmarshal(b, &rt) != nil {
-		return 0, ""
-	}
-	return rt.SupervisorPID, rt.Mode
-}
+// 电源设置（注册表读，零开销）。
+// powerSchemesKey / subSleep / setHibern / subVideo 与 cli 的 power.go 是同一组
+// GUID，合并后只用那边一份；这里只需要它没有的「熄屏」设置名。
+const setVideoIdle = `3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e`
 
-// 电源设置（注册表读，零开销）
-const powerSchemesKey = `SYSTEM\CurrentControlSet\Control\Power\User\PowerSchemes`
-
-const (
-	subSleep     = `238c9fa8-0aad-41ed-83f4-97be242c8f20`
-	setStandby   = `29f6c1db-86da-48c5-9fdb-f2b67b1f44da`
-	setHibern    = `9d7815a6-7ee4-497e-8888-515a05f02364`
-	subVideo     = `7516b95f-f776-4464-8c53-06167f40cc99`
-	setVideoIdle = `3c0bc021-c8a8-4e07-a973-6b14cbcb2b7e`
-)
-
-func readPower() powerValues {
-	var p powerValues
+func readPower() panelPower {
+	var p panelPower
 	k, err := registry.OpenKey(registry.LOCAL_MACHINE, powerSchemesKey, registry.QUERY_VALUE)
 	if err != nil {
 		return p
@@ -226,7 +185,7 @@ func readPower() powerValues {
 		}
 		return ac, dc
 	}
-	p.SleepAC, p.SleepDC = read(subSleep, setStandby)
+	p.SleepAC, p.SleepDC = read(subSleep, setSleep)
 	p.HibAC, p.HibDC = read(subSleep, setHibern)
 	p.DisplayAC, p.DisplayDC = read(subVideo, setVideoIdle)
 	return p
@@ -240,7 +199,10 @@ func readSnapshot() snapshot {
 	}
 	s.Leases = leases
 	s.Power = readPower()
-	pid, mode := readRuntime()
+	pid, mode := 0, ""
+	if rt := readRuntime(); rt != nil {
+		pid, mode = rt.SupervisorPID, rt.Mode
+	}
 	if pid != 0 && supervisorRunning() {
 		s.SupervisorPID = pid
 	}
@@ -254,43 +216,10 @@ func readSnapshot() snapshot {
 			break
 		}
 	}
-	if !cliOK && s.Err == "" {
-		s.Err = "找不到 awake.exe：请把它与 panel.exe 放在同一目录，或加入 PATH"
-	}
 	return s
 }
 
-// supervisorRunning 守护进程整个生命周期都持有这个互斥体；
-// 我们能拿到就说明它已经不在了（避免 runtime.json 里留下过期 PID）。
-func supervisorRunning() bool {
-	const mutexName = `Local\AgentAwakeSupervisor`
-	name, err := windows.UTF16PtrFromString(mutexName)
-	if err != nil {
-		return false
-	}
-	h, err := windows.CreateMutex(nil, false, name)
-	if h == 0 {
-		return false
-	}
-	if err != nil && !errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-		windows.CloseHandle(h)
-		return false
-	}
-	defer windows.CloseHandle(h)
-
-	ev, werr := windows.WaitForSingleObject(h, 0)
-	if werr != nil {
-		return false
-	}
-	switch ev {
-	case 0x102: // WAIT_TIMEOUT：别人持有 → 在跑
-		return true
-	case 0, 0x80: // 我们自己拿到了 → 没人持有
-		_ = windows.ReleaseMutex(h)
-		return false
-	}
-	return false
-}
+// supervisorRunning 复用 cli 的 win.go 实现（同一个 Local\AgentAwakeSupervisor 互斥体）。
 
 func activeCount(leases []leaseView) int {
 	n := 0

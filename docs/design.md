@@ -6,12 +6,14 @@
 
 | 部分 | 作用 |
 |---|---|
-| `cli/` → `awake.exe` | 命令行：申请/释放/查询；同时内含守护进程（`supervisor`）与巡检入口（`-watchdog`） |
-| `panel/` → `panel.exe` | 托盘 + 任务栏任务胶囊（原生绘制）+ 面板（mygo + 内嵌 HTML/CSS） |
+| `cmd/awake/` → `awake.exe` | 唯一的可执行文件：命令行（申请/释放/查询）、守护进程（`supervisor`）、巡检入口（`-watchdog`）、托盘与任务栏胶囊、面板（mygo + 内嵌 HTML/CSS） |
 | `%LOCALAPPDATA%\AgentAwake\` | 运行时数据：租约、runtime.json、panel.json、日志 |
 
-无硬编码路径：命令行只认「自己所在的目录」，数据只认 `%LOCALAPPDATA%`，
-面板找命令行的方式是「同目录的 `awake.exe`」→「上一级的 `awake.exe`」→ `PATH`。
+同一个 exe 按参数分流：有子命令就走控制台模式（stdout + 退出码），
+没有子命令就 `FreeConsole` 后进托盘模式。面板执行动作时直接在进程内调用，
+不再拉起第二个进程。
+
+无硬编码路径：可执行文件用 `os.Executable()`，数据只认 `%LOCALAPPDATA%`。
 整个目录搬到任何位置都能直接运行。
 
 ## 租约模型
@@ -33,8 +35,8 @@ awake acquire ──写──> leases\<id>.json
 - **release**（agent 用）：等调用方释放、绑定的进程退出，或心跳超时（`-ttlseconds`）。
 - **deadline**（手动/extend）：到点自动结束。
 
-失效判定在 `cli/lease.go` 的 `inactiveReason`，面板侧同一套规则在
-`panel/status.go` 的 `evaluateLease`（两处保持对齐，`pidStart` 防止 PID 复用误判）。
+失效判定在 `cmd/awake/lease.go` 的 `inactiveReason`，面板侧同一套规则在
+`cmd/awake/status.go` 的 `evaluateLease`（两处保持对齐，`pidStart` 防止 PID 复用误判）。
 
 三层保障：
 
@@ -46,29 +48,29 @@ awake acquire ──写──> leases\<id>.json
 
 - **读**直接读注册表（`PowerSchemes` 下 AC/DC SettingIndex，微秒级），面板轮询不启动任何子进程。
 - **写**只调用系统 `powercfg.exe`（隐藏窗口），语义与「设置 → 电源」一致。
-- 进入保持前把睡眠/休眠原值快照进 `runtime.json`（含电源方案 GUID）；**恢复时写回当初那个方案**——用户中途换方案会被守护进程发现并迁移（`cli/supervisor.go`）。
+- 进入保持前把睡眠/休眠原值快照进 `runtime.json`（含电源方案 GUID）；**恢复时写回当初那个方案**——用户中途换方案会被守护进程发现并迁移（`cmd/awake/supervisor.go`）。
 - **不碰读不到原值的项**：注册表读不到的设置记为未知，保持时跳过（改了也恢复不了）；
   快照整体缺失时不改任何电源设置，只靠唤醒锁（`ES_SYSTEM_REQUIRED`）拦睡眠。
 - **熄屏超时全程不动**：屏幕该黑就黑。
 
-## 线程与并发约定（panel）
+## 线程与并发约定（面板）
 
 - mygo 绑定的 Api 方法在各自 goroutine 上执行；`app` 状态只在主线程读写，
-  所有入口经过 `onUI`（`panel/webapi.go`）。`onUI` 依赖 mygo `RunOnMain`
+  所有入口经过 `onUI`（`cmd/awake/webapi.go`）。`onUI` 依赖 mygo `RunOnMain`
   在主线程重入时直接执行的语义——不要在主线程回调里再包一层会等待自己的调用。
 - 后台 goroutine 改 UI 状态一律 `a.update(fn)`（内部 `RunOnMain` + 重绘）。
 - 守护进程 `runtime.LockOSThread` 钉住 `SetThreadExecutionState`（按线程生效）。
 
 ## 任务栏胶囊：原生 ui 绘制
 
-`panel/barnative.go`。窗口真透明、圆角真镂空；保持中泛绿并连续呼吸
+`cmd/awake/barnative.go`。窗口真透明、圆角真镂空；保持中泛绿并连续呼吸
 （余弦 1.6s 周期），跑在 `Painter.AnimationFrameRate(20)` 的**只重绘、不重建**
 绘制帧上：每帧只画一个半透明绿色圆角矩形，文字排版不重来。
 2 分钟没有键鼠输入（`GetLastInputInfo`）就停止请求绘制帧，任何输入 300ms 内恢复。
 
 窗口默认覆盖在任务栏空白区上方（topmost）；`AGENTAWAKE_EMBED=1` 可实验性
 `SetParent` 嵌进 `Shell_TrayWnd`（失去逐像素透明，退回采样任务栏底色）。
-explorer 重启后自动重挂，失败退回覆盖模式（`panel/embed.go`）。
+explorer 重启后自动重挂，失败退回覆盖模式（`cmd/awake/embed.go`）。
 
 胶囊位置由 `keepOnTop` 的 300ms 轮询持续校正：休眠唤醒、分辨率/DPI 变化、
 任务栏重建之后窗口会停在旧坐标（表现为浮在任务栏上方），发现偏差超过 1px
@@ -85,8 +87,8 @@ explorer 重启后自动重挂，失败退回覆盖模式（`panel/embed.go`）�
 | 保持中 CPU（胶囊呼吸） | ≈17–34 ms/s（20 fps 只重绘不重建） |
 | 呼吸关掉时 | ≈1.5 ms/s（基本为 0） |
 | 保持中但 2 分钟无键鼠输入 | ≈3 ms/s（呼吸帧自动停） |
-| 状态轮询产生的子进程 | 0（只有点按钮/agent 调用时才跑 `awake.exe`） |
-| `panel.exe` 内存（托盘 + 胶囊） | ≈85–88 MB 工作集 / ≈45–48 MB 私有工作集 |
+| 状态轮询产生的子进程 | 0（面板动作直接在进程内执行，不再拉起 `awake.exe`） |
+| `awake.exe` 内存（托盘 + 胶囊） | ≈85–88 MB 工作集 / ≈45–48 MB 私有工作集 |
 | WebView2 | 胶囊常驻 **0 个进程**；只有打开面板才启动（约 150 MB 私有） |
 
 ## 日志
@@ -95,7 +97,7 @@ explorer 重启后自动重挂，失败退回覆盖模式（`panel/embed.go`）�
 `时间  [来源]  内容`，来源有 `awake`（命令行）、`supervisor`（守护进程）、
 `panel`（托盘/面板）。超过 1 MiB 轮转成 `.old`，最多占 2 MiB。
 
-**面板「日志」页**（`panel/logview.go`）读同一份文件的尾部（只 seek 末尾 128 KiB，
+**面板「日志」页**（`cmd/awake/logview.go`）读同一份文件的尾部（只 seek 末尾 128 KiB，
 大文件也是常数开销），最新在前、按来源着色，失败类与「原因=max-lifetime /
 heartbeat-timeout」标琥珀；每行悬浮可复制整行。
 
@@ -110,7 +112,7 @@ heartbeat-timeout」标琥珀；每行悬浮可复制整行。
 租约的 key 会写进日志：它本来就在 `leases\*.json` 里（同目录、同权限），
 日志没有扩大暴露面。但日志仍属敏感信息，**不要贴给 agent、也不要贴进 issue**。
 
-**结构化历史账本**：`history.jsonl`（`cli/history.go`）在每张租约结束时追加一行
+**结构化历史账本**：`history.jsonl`（`cmd/awake/history.go`）在每张租约结束时追加一行
 （申请/结束时间、持续、结束原因），供 `awake history` 查询；与日志同目录、同权限，
 上限 500 条自动修剪。
 
