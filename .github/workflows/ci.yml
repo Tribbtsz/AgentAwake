@@ -13,16 +13,14 @@ jobs:
 
       - uses: actions/setup-go@v5
         with:
-          go-version-file: cli/go.mod
+          go-version-file: cmd/awake/go.mod
 
       - name: Test
         shell: pwsh
         run: |
-          cd cli; go test -count=1 ./...
-          cd ../panel; go test -count=1 ./...
+          cd cmd\awake; go vet ./...; go test -count=1 ./...
 
       - name: Build
         shell: pwsh
         run: |
-          cd cli; go build ./...
-          cd ../panel; go build ./...
+          cd cmd\awake; go build ./...
