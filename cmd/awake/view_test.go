@@ -198,32 +198,37 @@ func TestEvaluateLeaseRules(t *testing.T) {
 	}
 }
 
-func TestStatusHeightReservedRows(t *testing.T) {
+func TestStatusHeight(t *testing.T) {
 	a := newTestApp()
+	// 没量到高度时用公式兜底：固定区 + 租约行数
 	if got := a.statusHeight(); got != 352 {
 		t.Errorf("无租约时高度应为 352，得到 %d", got)
 	}
 	a.snap.Leases = []leaseView{{}, {}}
 	if got := a.statusHeight(); got != 352+2*64 {
-		t.Errorf("2 个租约时高度应为 %d，得到 %d", 352+2*64, got)
+		t.Errorf("2 个租约时公式兜底应为 %d，得到 %d", 352+2*64, got)
 	}
-	// 操作进行中先预占一行：任务还没出现，窗口已经长高
-	a.reservedRows = 1
-	if got := a.statusHeight(); got != 352+3*64 {
-		t.Errorf("预占 1 行后高度应为 %d，得到 %d", 352+3*64, got)
+	// 页面实测高度优先于公式（响应式跟随真实内容）
+	a.statusH = 500
+	if got := a.statusHeight(); got != 500 {
+		t.Errorf("有实测高度时应取实测值 500，得到 %d", got)
+	}
+	// 实测值作废（租约增减后清零）回到公式
+	a.statusH = 0
+	if got := a.statusHeight(); got != 352+2*64 {
+		t.Errorf("实测清零后应回公式 %d，得到 %d", 352+2*64, got)
 	}
 	// 首页和设置页共用上限，最多 672
 	a.snap.Leases = make([]leaseView, 6)
-	a.reservedRows = 0
 	if got := a.statusHeight(); got != panelMaxHeight {
 		t.Errorf("超过上限时应为 %d，得到 %d", panelMaxHeight, got)
 	}
 	if panelMaxHeight != 672 {
 		t.Errorf("共用上限应为 672，得到 %d", panelMaxHeight)
 	}
-	a.reservedRows = 3
+	a.statusH = 9999
 	if got := a.statusHeight(); got != panelMaxHeight {
-		t.Errorf("预占行也不应突破上限，得到 %d", got)
+		t.Errorf("实测高度也不应突破上限 %d，得到 %d", panelMaxHeight, got)
 	}
 }
 

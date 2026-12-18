@@ -12,6 +12,7 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"syscall"
 	"time"
 	"unsafe"
@@ -50,6 +51,11 @@ var (
 	procReleaseDC                    = user32.NewProc("ReleaseDC")
 	procGetPixel                     = gdi32.NewProc("GetPixel")
 	procGetDpiForWindow              = user32.NewProc("GetDpiForWindow")
+	procMonitorFromWindow            = user32.NewProc("MonitorFromWindow")
+	procGetMonitorInfo               = user32.NewProc("GetMonitorInfoW")
+	procGetDpiForMonitor             = windows.NewLazySystemDLL("shcore.dll").NewProc("GetDpiForMonitor")
+	procGetCursorPos                 = user32.NewProc("GetCursorPos")
+	procGetAsyncKeyState             = user32.NewProc("GetAsyncKeyState")
 )
 
 const gaRoot = 2 // GA_ROOT
@@ -103,6 +109,92 @@ func taskbarRect() (left, top, right, bottom int, ok bool) {
 		return 0, 0, 0, 0, false
 	}
 	return int(rc.L), int(rc.T), int(rc.R), int(rc.B), true
+}
+
+type rect4 struct{ L, T, R, B int32 }
+
+type monitorInfoW struct {
+	Size  uint32
+	Mon   rect4
+	Work  rect4
+	Flags uint32
+	Name  [32]uint16
+}
+
+const monitorDefaultToNearest = 2
+
+// monitorPhys 取显示器的物理矩形与 DPI（不经调用进程的 DPI 虚拟化，
+// 本程序清单是 PerMonitorV2，返回值即真实值）。
+func monitorPhys(hmon uintptr) (mon, work rect4, dpi uint32, ok bool) {
+	if hmon == 0 {
+		return rect4{}, rect4{}, 0, false
+	}
+	var mi monitorInfoW
+	mi.Size = uint32(unsafe.Sizeof(mi))
+	if r, _, _ := procGetMonitorInfo.Call(hmon, uintptr(unsafe.Pointer(&mi))); r == 0 {
+		return rect4{}, rect4{}, 0, false
+	}
+	var dx, dy uint32
+	procGetDpiForMonitor.Call(hmon, 0, uintptr(unsafe.Pointer(&dx)), uintptr(unsafe.Pointer(&dy)))
+	return mi.Mon, mi.Work, dx, true
+}
+
+// windowMonitorPhys 取窗口所在显示器的物理信息。
+func windowMonitorPhys(hwnd uintptr) (mon, work rect4, dpi uint32, ok bool) {
+	if hwnd == 0 {
+		return rect4{}, rect4{}, 0, false
+	}
+	h, _, _ := procMonitorFromWindow.Call(hwnd, monitorDefaultToNearest)
+	return monitorPhys(h)
+}
+
+// taskbarMonitor 返回任务栏所在显示器的信息：物理矩形、DPI，以及 mygo
+// 屏幕 DIP 空间里该显示器的 Bounds。胶囊摆位必须以任务栏所在显示器
+// 为准——窗口当前所在的显示器可能是另一台（开机枚举期间、显示器热插拔），
+// 用窗口自己的 DPI 算任务栏坐标，两台屏缩放不同时位置和尺寸都会错。
+func taskbarMonitor() (mon rect4, scale float64, dipBounds mygo.Rectangle, ok bool) {
+	tray := findTrayHost()
+	if tray == 0 {
+		return rect4{}, 0, mygo.Rectangle{}, false
+	}
+	hmon, _, _ := procMonitorFromWindow.Call(tray, monitorDefaultToNearest)
+	m, _, dpi, good := monitorPhys(hmon)
+	if !good || dpi == 0 {
+		return rect4{}, 0, mygo.Rectangle{}, false
+	}
+	scale = float64(dpi) / 96
+	for _, d := range mygo.Screen.Displays() {
+		if d.ID == int64(hmon) {
+			return m, scale, d.Bounds, true
+		}
+	}
+	// mygo 的枚举里没找到（枚举抖动时可能）：用其 DIP 空间的定义补算——
+	// 显示器 DIP 原点 = 物理原点 × 96 / 全屏最小 DPI。
+	minScale := scale
+	for _, d := range mygo.Screen.Displays() {
+		if d.ScaleFactor > 0 && d.ScaleFactor < minScale {
+			minScale = d.ScaleFactor
+		}
+	}
+	originX := int(math.Round(float64(m.L) * 96 / (minScale * 96)))
+	originY := int(math.Round(float64(m.T) * 96 / (minScale * 96)))
+	b := mygo.Rectangle{
+		X:      originX,
+		Y:      originY,
+		Width:  int(math.Round(float64(m.R-m.L) / scale)),
+		Height: int(math.Round(float64(m.B-m.T) / scale)),
+	}
+	return m, scale, b, true
+}
+
+// windowWorkHeightDip 窗口所在显示器的工作区高（DIP），给面板高度上限用。
+// 面板可以被拖到副屏，按主屏算上限会把窗口撑出副屏或压得过矮。
+func windowWorkHeightDip(hwnd uintptr) int {
+	_, work, dpi, ok := windowMonitorPhys(hwnd)
+	if !ok || dpi == 0 {
+		return 0
+	}
+	return int(float64(work.B-work.T) * 96 / float64(dpi))
 }
 
 // embedIntoTaskbar 把窗口挂进任务栏并摆位。成功返回 true。
@@ -224,11 +316,15 @@ func (a *app) keepOnTop() {
 }
 
 // syncBarPresence 根据任务栏/前台状态显示或收起胶囊
+// 收起要连续两次（约 600ms）判定为「该收起」才执行：开机时显示器反复
+// 枚举、explorer 重建任务栏，任务栏矩形会在几百毫秒内来回抖动，
+// 单次判定就显隐会肉眼可见地疯狂闪；真自动隐藏/全屏时晚 0.6s 收起无感。
 func (a *app) syncBarPresence() {
 	if a.bar == nil || !a.cfg.ShowBar || !a.overTaskbar {
 		return
 	}
 	if a.barSuppressed {
+		a.barHideStreak = 0
 		if barShouldShow() {
 			a.barSuppressed = false
 			a.applyPosition()
@@ -237,10 +333,15 @@ func (a *app) syncBarPresence() {
 		return
 	}
 	if !barShouldShow() {
-		a.barSuppressed = true
-		a.bar.Hide()
+		a.barHideStreak++
+		if a.barHideStreak >= 2 {
+			a.barSuppressed = true
+			a.barHideStreak = 0
+			a.bar.Hide()
+		}
 		return
 	}
+	a.barHideStreak = 0
 	h := a.bar.NativeHandle()
 	if h == 0 || !isWindowVisible(h) {
 		return
@@ -252,9 +353,14 @@ func (a *app) syncBarPresence() {
 	}
 }
 
-// checkBarDrift 位置校正：休眠唤醒后任务栏可能重建/改变高度或 DPI，
-// 胶囊会停在旧坐标（表现为浮在任务栏上方）。和目标位置比一次，
-// 偏了才重摆；位置正常时不调用 SetWindowPos。
+// checkBarDrift 位置与尺寸校正：休眠唤醒、开机枚举、显示器热插拔之后
+// 任务栏可能重建/改变高度或 DPI，胶囊会停在旧坐标、变错尺寸
+// （表现为浮在任务栏上方，或被缩成一条）。在 DIP 空间和目标矩形比一次，
+// 位置或尺寸偏了才重摆；正常时不调用 SetWindowPos。
+//
+// 注意尺寸也必须比：以前只比位置、还拿窗口当前尺寸当目标尺寸，
+// 跨屏时被 WM_DPICHANGED 按比例缩放过的错误尺寸就被当成正确值
+// 永久保留下来（开机时反复切换主屏会把胶囊越缩越小）。
 func (a *app) checkBarDrift() {
 	if a.bar == nil || !a.cfg.ShowBar || !a.overTaskbar || a.barSuppressed {
 		return
@@ -263,26 +369,23 @@ func (a *app) checkBarDrift() {
 	if h == 0 || !isWindowVisible(h) {
 		return
 	}
-	tx, ty, _, _, ok := a.barTargetRect()
+	want, ok := a.barTargetDipRect()
 	if !ok {
 		return
 	}
-	var rc struct{ L, T, R, B int32 }
-	if r, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc))); r == 0 {
-		return
-	}
-	dx := int(rc.L) - tx
-	dy := int(rc.T) - ty
-	if dx < 0 {
-		dx = -dx
-	}
-	if dy < 0 {
-		dy = -dy
-	}
-	if dx > 1 || dy > 1 {
-		dbg("胶囊位置漂移 (%d,%d)，重新摆位", dx, dy)
+	got := a.bar.Bounds()
+	if absDiff(got.X, want.X) > 1 || absDiff(got.Y, want.Y) > 1 ||
+		absDiff(got.Width, want.Width) > 1 || absDiff(got.Height, want.Height) > 1 {
+		dbg("胶囊漂移 got=%v want=%v，重新摆位", got, want)
 		a.positionOverTaskbar()
 	}
+}
+
+func absDiff(a, b int) int {
+	if a < b {
+		return b - a
+	}
+	return a - b
 }
 
 // barShouldShow 任务栏被自动隐藏（只剩几像素）、或前台是全屏应用/演示模式时，
@@ -345,84 +448,76 @@ func isWindowVisible(hwnd uintptr) bool {
 	return r != 0
 }
 
-// barTargetRect 计算覆盖模式下胶囊的目标位置（屏幕物理像素）。
+// barTargetDipRect 计算覆盖模式下胶囊的目标矩形，mygo 屏幕 DIP 空间。
 // 位置校正和实际摆位共用同一套公式，避免两处计算漂移。
-// 尺寸优先用窗口真实尺寸（页面自适应宽度时以它为准），否则按 DIP×缩放算。
-func (a *app) barTargetRect() (x, y, w, h int, ok bool) {
+//
+// 关键：缩放取任务栏所在显示器的 DPI，而不是窗口当前所在显示器的。
+// 窗口不在任务栏那台屏上时（开机、热插拔），拿窗口 DPI 算任务栏坐标
+// 会把位置和尺寸按另一台屏的比例算错；随后跨屏移动触发 WM_DPICHANGED，
+// 系统再按比例缩放一次，错误被放大、固化。
+func (a *app) barTargetDipRect() (mygo.Rectangle, bool) {
 	if a.bar == nil {
-		return 0, 0, 0, 0, false
+		return mygo.Rectangle{}, false
 	}
 	l, t, r, b, ok := taskbarRect()
 	if !ok {
-		return 0, 0, 0, 0, false
+		return mygo.Rectangle{}, false
 	}
-	tbH := b - t
-	tbW := r - l
-	if tbH > tbW {
-		return 0, 0, 0, 0, false // 垂直任务栏不适用
+	if b-t > r-l {
+		return mygo.Rectangle{}, false // 垂直任务栏不适用
 	}
+	mon, scale, dipBounds, ok := taskbarMonitor()
+	if !ok || scale <= 0 {
+		return mygo.Rectangle{}, false
+	}
+	// 任务栏矩形换到 DIP（以显示器左上角为锚，与 mygo 的 dipSpace 一致）
+	tbL := dipBounds.X + int(math.Round(float64(int(l)-int(mon.L))/scale))
+	tbT := dipBounds.Y + int(math.Round(float64(int(t)-int(mon.T))/scale))
+	tbR := dipBounds.X + int(math.Round(float64(int(r)-int(mon.L))/scale))
+	tbB := dipBounds.Y + int(math.Round(float64(int(b)-int(mon.T))/scale))
 
 	barW, barH := a.currentBarSize()
-	// 缩放优先问窗口自己的 DPI（一次 API，跟随窗口所在显示器）；
-	// 面板每 300ms 都会走到这里，不能每帧去枚举显示器。
-	scale := 1.0
-	if d, _, _ := procGetDpiForWindow.Call(a.bar.NativeHandle()); d != 0 {
-		scale = float64(d) / 96.0
-	} else if d := mygo.Screen.PrimaryDisplay(); d.ScaleFactor > 0 {
-		scale = float64(d.ScaleFactor)
+	w, h := barW, barH
+	if h > tbB-tbT {
+		h = tbB - tbT
 	}
-	w = int(float64(barW) * scale)
-	h = int(float64(barH) * scale)
-	var wr struct{ L, T, R, B int32 }
-	if rc, _, _ := procGetWindowRect.Call(a.bar.NativeHandle(), uintptr(unsafe.Pointer(&wr))); rc != 0 {
-		if realW := int(wr.R - wr.L); realW > 0 {
-			w = realW
-		}
-		if realH := int(wr.B - wr.T); realH > 0 {
-			h = realH
-		}
+	if h < 1 {
+		return mygo.Rectangle{}, false
 	}
-	if h > tbH {
-		h = tbH
+	// 默认位置：左侧按钮区（开始+搜索+任务视图）约 220 DIP，再留 8 边距
+	x := tbL + 220 + 8 + a.cfg.OffsetX
+	if x < tbL {
+		x = tbL
 	}
-
-	// 顶层窗口用屏幕坐标（不是客户区坐标）
-	x = l + int(220*scale) + int(8*scale) + int(float64(a.cfg.OffsetX)*scale)
-	if x < l {
-		x = l
+	if x+w > tbR {
+		x = tbR - w
 	}
-	if x+w > r {
-		x = r - w
+	if x < tbL {
+		x = tbL
 	}
-	y = t + (tbH-h)/2
-	if y < t {
-		y = t
-	}
-	return x, y, w, h, true
+	y := tbT + (tbB-tbT-h)/2
+	return mygo.Rectangle{X: x, Y: y, Width: w, Height: h}, true
 }
 
 // positionOverTaskbar 覆盖模式：窗口保持顶层，直接贴在任务栏的空白区域上。
 // 比 SetParent 稳妥：不改父子关系，MyGo 的 GPU 绘制面不会被破坏。
 // 视觉上和「嵌在任务栏里」一样，因为它正好盖住任务栏的一条空白带。
+//
+// 走 mygo 的 SetBounds 而不是裸 SetWindowPos：SetBounds 内部在调用期间
+// 标记了「正在摆位」，WM_DPICHANGED 会保留我们给的矩形；裸调用时
+// mygo 的窗口过程会改用系统建议矩形，把尺寸按新旧 DPI 之比再缩放
+// 一次——跨屏（或开机反复枚举显示器）时胶囊就被越缩越小。
 func (a *app) positionOverTaskbar() bool {
 	if a.bar == nil {
 		return false
 	}
-	x, y, physW, physH, ok := a.barTargetRect()
+	want, ok := a.barTargetDipRect()
 	if !ok {
 		return false
 	}
-
-	r1, _, lerr := procSetWindowPos.Call(
-		a.bar.NativeHandle(), hwndTopmost,
-		uintptr(x), uintptr(y),
-		uintptr(physW), uintptr(physH),
-		uintptr(swPNoActivate|swPShowWindow),
-	)
-	dbg("positionOverTaskbar hwnd=%d -> %d,%d %dx%d ok=%v err=%v",
-		a.bar.NativeHandle(), x, y, physW, physH, r1 != 0, lerr)
-	dbg("  bar rect after: %s", windowRectText(a.bar.NativeHandle()))
-	return r1 != 0
+	a.bar.SetBounds(want)
+	dbg("positionOverTaskbar -> %v (bounds now %v)", want, a.bar.Bounds())
+	return true
 }
 
 // windowRectText 打印窗口矩形，便于排查摆位问题

@@ -37,10 +37,15 @@ type app struct {
 	embedded        bool      // 任务胶囊是否已嵌进任务栏（SetParent）
 	overTaskbar     bool      // 覆盖模式：顶层窗口压在任务栏空白区
 	barSuppressed   bool      // 任务栏被隐藏/全屏时临时收起胶囊
+	barHideStreak   int       // 「该收起」连续出现的次数（防抖：开机重建任务栏的抖动不应反复显隐）
+	statusH         int       // 状态页实测高度（JS 量好后回传，0 = 还没量到，用公式兜底）
+	statusMeasured  bool      // 页面已实测过高度：此后窗口高度只由 FitHeight 驱动，Go 不再按公式插手（避免两段式跳动）
+	panelDPI        uint32    // 面板窗口上次所在显示器的 DPI（变了就重设尺寸，刷新 WebView 缩放）
 	barW            int       // 任务栏胶囊宽度（跟随内容）
 	page            panelPage // 当前页：状态 / 历史 / 设置
-	reservedRows    int       // 操作进行中预占的租约行数（先长高，避免结果出现时跳一下）
-	settingsH       int       // 设置页量出的内容高度（0 表示还没量过）
+	panelDragging   bool      // 面板标题栏正在被拖动（暂停 fitPanel/DPI 适配，避免抢窗口位置）
+	winPending      bool      // 面板已创建但还没显示（等首帧量高，避免按公式高度闪一下再回弹）
+	settingsH       int       // 设置页量出的内容高度（0 表示还没量过，用公式兜底）
 	startPage       string    // 启动时打开的页面
 	debugToast      string    // 视觉验收用：启动时弹一条 toast
 	pendingSettings bool      // 已请求切到设置页，前端轮询时消费
@@ -122,6 +127,10 @@ func runPanel(startPage string) {
 
 		initFrontend() // 内嵌 HTML/CSS
 		mygo.Bind(Api{a: a})
+		// 放开页面侧的 window.mygo.window.* 控制（beta.14 起默认不绑定，
+		// 不绑时 setPosition 等调用报 "not bound"）。标题栏拖动本身在
+		// Go 侧按物理像素轮询光标完成，不经页面调用。
+		mygo.BindWindowControls()
 
 		tray, err := mygo.NewTray(mygo.TrayOptions{
 			ID:      "agentawake",
@@ -207,25 +216,163 @@ func argsAfterPanel(args []string) string {
 }
 
 // pollLoop 只读本地文件与注册表，开销是微秒级；2 秒一次足够
+// 快照没变时也要回主线程查面板 DPI：把面板从一台屏拖到另一台后，
+// 窗口物理尺寸、系统建议矩形都由系统/mygo 处理，但 WebView2 的
+// 光栅化缩放可能还停留在旧屏（表现为外框正常、里面内容比例不对、
+// 发虚或留白）。DPI 变了就按同一 DIP 尺寸重设一次窗口，强制
+// WebView2 用新屏的缩放重绘；没变时什么都不做。
 func (a *app) pollLoop() {
 	last := a.snap
 	for {
 		time.Sleep(2 * time.Second)
 		snap := readSnapshot()
-		if sameSnapshot(last, snap) {
-			continue
+		changed := !sameSnapshot(last, snap)
+		if changed {
+			last = snap
 		}
-		last = snap
-		a.update(func() {
-			a.snap = snap
-			if a.tray != nil {
-				a.tray.SetIcon(trayIcon(snap), false)
-				a.tray.SetToolTip(trayTip(snap))
+		mygo.RunOnMain(func() {
+			if changed {
+				structChanged := len(snap.Leases) != len(a.snap.Leases)
+				a.snap = snap
+				// 只有结构变化（租约增减）才作废实测高度；详情文本
+				//（剩余时间倒计时）每分钟都在变，作废会让窗口在公式值
+				// 和实测值之间来回跳。
+				if structChanged {
+					a.statusH = 0
+				}
+				if a.tray != nil {
+					a.tray.SetIcon(trayIcon(snap), false)
+					a.tray.SetToolTip(trayTip(snap))
+				}
+				a.updateBarState()
+				a.syncBarSize()
+				a.fitPanel()
+				a.invalidate()
 			}
-			a.updateBarState()
-			a.syncBarSize()
-			a.fitPanel()
+			if a.checkPanelDpi() {
+				a.fitPanelMode(true)
+				a.invalidate()
+			}
 		})
+	}
+}
+
+// checkPanelDpi 面板所在显示器的 DPI 变了返回 true（主线程调用）。
+func (a *app) checkPanelDpi() bool {
+	if a.win == nil {
+		a.panelDPI = 0
+		return false
+	}
+	h := a.win.NativeHandle()
+	if h == 0 {
+		return false
+	}
+	d, _, _ := procGetDpiForWindow.Call(h)
+	if d == 0 {
+		return false
+	}
+	changed := a.panelDPI != 0 && a.panelDPI != uint32(d)
+	a.panelDPI = uint32(d)
+	if a.panelDragging {
+		return false // 拖动中：别和 dragLoop 抢窗口位置
+	}
+	return changed
+}
+
+const vkLButton = 0x01
+
+type cursorPoint struct{ X, Y int32 }
+
+func cursorPosPhys() (int, int, bool) {
+	var p cursorPoint
+	if r, _, _ := procGetCursorPos.Call(uintptr(unsafe.Pointer(&p))); r == 0 {
+		return 0, 0, false
+	}
+	return int(p.X), int(p.Y), true
+}
+
+func leftButtonDown() bool {
+	r, _, _ := procGetAsyncKeyState.Call(vkLButton)
+	return uint16(r)&0x8000 != 0
+}
+
+// beginPanelDrag 标题栏被按下（主线程）：记下光标与窗口的物理起点并起拖动循环。
+// 拖动按物理像素算：GetCursorPos 跨显示器连续，不受 DIP 锚点跳变影响。
+func (a *app) beginPanelDrag() {
+	if a.win == nil || a.panelDragging {
+		return
+	}
+	h := a.win.NativeHandle()
+	if h == 0 {
+		return
+	}
+	cx, cy, ok := cursorPosPhys()
+	if !ok {
+		return
+	}
+	var rc rect4
+	if r, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc))); r == 0 {
+		return
+	}
+	a.panelDragging = true
+	go a.dragLoop(cx, cy, int(rc.L), int(rc.T))
+}
+
+// dragLoop 拖动轮询（后台线程）：约 8ms 回主线程挪一次窗口，松开左键结束。
+func (a *app) dragLoop(cx0, cy0, wx0, wy0 int) {
+	for {
+		time.Sleep(8 * time.Millisecond)
+		cont := false
+		mygo.RunOnMain(func() { cont = a.dragStep(cx0, cy0, wx0, wy0) })
+		if !cont {
+			return
+		}
+	}
+}
+
+// dragStep 挪一次窗口（主线程）。返回 false 表示拖动结束。
+// 直接按光标绝对位置挪：跟手最重要。位置和当前一致就不调
+// SetWindowPos，省掉静止时的无谓 WM_MOVE。
+func (a *app) dragStep(cx0, cy0, wx0, wy0 int) bool {
+	if a.win == nil || !a.panelDragging {
+		return false
+	}
+	if !leftButtonDown() {
+		a.endPanelDrag()
+		return false
+	}
+	cx, cy, ok := cursorPosPhys()
+	if !ok {
+		return true
+	}
+	h := a.win.NativeHandle()
+	if h == 0 {
+		return false
+	}
+	var rc rect4
+	if r, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc))); r == 0 {
+		return true
+	}
+	tx, ty := wx0+cx-cx0, wy0+cy-cy0
+	if tx == int(rc.L) && ty == int(rc.T) {
+		return true
+	}
+	procSetWindowPos.Call(h, 0,
+		uintptr(tx), uintptr(ty),
+		0, 0, uintptr(swPNoSize|swPNoActivate|swPNoZorder))
+	return true
+}
+
+// endPanelDrag 拖动结束（主线程）：存真实位置并套用拖动期间记下的高度。
+func (a *app) endPanelDrag() {
+	if !a.panelDragging {
+		return
+	}
+	a.panelDragging = false
+	a.rememberPanelPos()
+	a.fitPanelMode(true)
+	if a.page == pageSettings && a.settingsH > 0 && a.win != nil {
+		a.win.SetSize(panelWidth, a.settingsH)
 	}
 }
 
@@ -266,7 +413,6 @@ func trayTip(s snapshot) string {
 	return "AgentAwake " + buildStamp() + "：空闲"
 }
 
-
 // ---------- 面板窗口 ----------
 
 func (a *app) showPanel() {
@@ -274,6 +420,9 @@ func (a *app) showPanel() {
 	a.snap = readSnapshot()
 
 	if a.win != nil {
+		if a.winPending {
+			return // 正在等首帧量高，马上就显示，不重复 Show
+		}
 		a.fitPanel()
 		a.win.Show()
 		a.win.Focus()
@@ -302,10 +451,37 @@ func (a *app) showPanel() {
 	// 位置要在 OnClose 里存：OnClosed 触发时窗口句柄已清空（native=nil），
 	// 那时再 GetWindowRect 拿不到东西。OnClose 在销毁前、句柄还有效。
 	a.win.OnClose(func(*mygo.CloseEvent) { a.rememberPanelPos() })
-	a.win.OnClosed(func() { a.win = nil })
+	a.win.OnClosed(func() { a.win = nil; a.winPending = false })
 	a.shownAt = time.Now()
-	a.win.Show()
+	if a.startPage == "log" {
+		// 日志页固定高度，不需要等量高，直接显示
+		a.showPanelWindow()
+	} else {
+		// 先不显示：等页面首帧量好自然高度（FitHeight）再显示，
+		// 避免先按公式高度闪一下、量到后又缩回去（回弹）。
+		// 页面没回传时 900ms 兜底显示公式高度，不卡住开窗。
+		a.winPending = true
+		win := a.win
+		go func() {
+			time.Sleep(900 * time.Millisecond)
+			mygo.RunOnMain(func() {
+				if a.winPending && a.win == win {
+					a.showPanelWindow()
+				}
+			})
+		}()
+	}
+}
+
+// showPanelWindow 真正把面板显示出来（主线程）：摆位、显示、前置。
+// 摆位放在显示前，窗口以最终尺寸出现，不闪、不回弹。
+func (a *app) showPanelWindow() {
+	if a.win == nil {
+		return
+	}
+	a.winPending = false
 	a.placePanel()
+	a.win.Show()
 	a.win.Focus()
 	a.bringPanelFront()
 
@@ -313,6 +489,9 @@ func (a *app) showPanel() {
 	go func() {
 		time.Sleep(450 * time.Millisecond)
 		mygo.RunOnMain(func() {
+			if a.winPending {
+				return
+			}
 			a.placePanel()
 			a.bringPanelFront()
 		})
@@ -398,6 +577,9 @@ func (a *app) openSettings() {
 		return
 	}
 	a.pendingSettings = true // 前端下次轮询会切页
+	if a.winPending {
+		return // 等首帧量高后显示（页面会切到设置页并自适应高度）
+	}
 	a.win.Show()
 	a.win.Focus()
 	a.bringPanelFront()

@@ -51,6 +51,7 @@ type leaseDTO struct {
 	Mode   string `json:"mode"`
 	Active bool   `json:"active"`
 	Detail string `json:"detail"`
+	Until  string `json:"until"` // deadline 租约的到期时间（RFC3339），release 模式为空
 }
 
 type stateDTO struct {
@@ -157,6 +158,7 @@ func (api Api) State() stateDTO {
 				Mode:   l.Mode,
 				Active: l.Active,
 				Detail: leaseDetailText(l),
+				Until:  l.Deadline,
 			})
 		}
 		return dto
@@ -345,35 +347,58 @@ func (api Api) SetPage(name string) bool {
 	})
 }
 
-// FitHeight 由设置页测量内容高度后调用：窗口贴合内容，底部不再被裁掉。
-// 只在设置页生效，并限制在屏幕工作区内，避免页面量出异常值时窗口失控。
+// FitHeight 由页面测量内容高度后调用：窗口贴合内容，底部不再被裁掉。
+// 状态页和设置页都适用（日志页固定高度）；高度上限取面板所在显示器的
+// 工作区（面板可能在副屏），避免页面量出异常值时窗口失控。
 func (api Api) FitHeight(h int) bool {
 	if api.a == nil {
 		return false
 	}
 	return onUI(func() bool {
-		if api.a.win == nil || api.a.page != pageSettings {
+		if api.a.win == nil {
 			return false
 		}
-		h = clampInt(h, panelMinHeight, panelMaxHeight)
-		if d := mygo.Screen.PrimaryDisplay(); d.WorkArea.Height > 0 {
-			if maxH := d.WorkArea.Height - 8; h > maxH {
-				h = maxH
-			}
+		maxH := panelMaxHeight
+		if wa := windowWorkHeightDip(api.a.win.NativeHandle()); wa > 0 && wa-8 < maxH {
+			maxH = wa - 8
 		}
-		api.a.settingsH = h
-		api.a.win.SetSize(panelWidth, h)
+		h = clampInt(h, panelMinHeight, maxH)
+		changed := true
+		switch api.a.page {
+		case pageSettings:
+			changed = api.a.settingsH != h
+			api.a.settingsH = h
+		case pageStatus:
+			changed = api.a.statusH != h
+			api.a.statusH = h
+			api.a.statusMeasured = true
+		default:
+			return false
+		}
+		if api.a.panelDragging {
+			return true // 拖动中只记高度，不动窗口
+		}
+		if changed {
+			api.a.win.SetSize(panelWidth, h)
+		}
+		if api.a.winPending {
+			// 首帧量高到了：以最终尺寸显示，不再先按公式高度闪一下回弹
+			api.a.showPanelWindow()
+		}
 		return true
 	})
 }
 
-// statusHeight 状态页高度 = 固定区 + 租约行数，和设置页共用 panelMaxHeight。
-// 352 = 状态卡 + 三个指标块 + 手动保持区（时长三段控件与到点按钮同一行）；
-// 零租约时下面还留一截空列表，看着不挤。
-// 操作进行中用 reservedRows 先占一行，窗口提前长高，结果出现时不再跳。
+// statusHeight 状态页高度：优先用页面实测的自然高度（FitHeight 回传，
+// 随租约增减、更新卡片展开收起、报错条出现而实时变化），还没量到时
+// 用公式兜底：固定区 + 租约行数，与设置页共用 panelMaxHeight。
+// 公式只在窗口创建和页面首次量高之前用，不再是常态的高度来源——
+// 以前靠它预设高度并预占行，内容真正变高/变矮时窗口必然慢半拍或跳动。
 func (a *app) statusHeight() int {
-	n := len(a.snap.Leases) + a.reservedRows
-	h := 352 + n*64
+	if a.statusH > 0 {
+		return clampInt(a.statusH, panelMinHeight, panelMaxHeight)
+	}
+	h := 352 + len(a.snap.Leases)*64
 	if a.updateOpen {
 		h += 172 // 更新卡片占的高度，不加的话会把手动定时那一行挤出窗口
 	}
@@ -385,11 +410,24 @@ func (a *app) statusHeight() int {
 
 // fitPanel 状态变化后按内容调整窗口高度。
 // 只对状态页生效：日志/设置页有各自的固定或量高高度，不能被轮询拽回去。
-func (a *app) fitPanel() {
-	if a.win == nil || a.page != pageStatus {
+// 目标高度和现在一样就不调 SetSize：倒计时之类的详情变化不该让窗口
+// 反复重设尺寸（DPI 跨屏刷新走 fitPanelMode(true) 强制一次）。
+func (a *app) fitPanel() { a.fitPanelMode(false) }
+
+func (a *app) fitPanelMode(force bool) {
+	if a.win == nil || a.page != pageStatus || a.panelDragging {
 		return
 	}
-	a.win.SetSize(panelWidth, a.statusHeight())
+	if !force && a.statusMeasured {
+		return // 已实测驱动：Go 不按公式设高，只等页面经 FitHeight 一步调到位
+	}
+	h := a.statusHeight()
+	if !force {
+		if w, hh := a.win.Size(); w == panelWidth && hh == h {
+			return
+		}
+	}
+	a.win.SetSize(panelWidth, h)
 }
 
 // ---------- 动作（同步执行，错误回传给页面） ----------
@@ -416,45 +454,39 @@ func (api Api) Stop() error {
 	return api.run("stop")
 }
 
-// hold 先预占一行让窗口长高，再执行 CLI；结果返回时用真实租约数替换预占，
-// 所以“保持中”的窗口高度在任务出现前就已经到位，不会再卡一下。
+// hold 执行手动保持类动作（申请租约）。
+// 窗口高度跟着页面走（实测高度），这里不再预先把窗口撑高。
 func (api Api) hold(args ...string) error {
-	api.a.update(func() {
-		api.a.reservedRows++
-		api.a.fitPanel()
-	})
 	out, err := runCLI(args...)
 	logAction(args, err, out)
-	return api.finish(out, err, true)
+	return api.finish(out, err)
 }
 
-// run 执行一次 CLI 动作（释放/停止），完成后立即按最新租约数调整高度。
+// run 执行一次 CLI 动作（释放/停止）。
 func (api Api) run(args ...string) error {
 	out, err := runCLI(args...)
 	logAction(args, err, out)
-	return api.finish(out, err, false)
+	return api.finish(out, err)
 }
 
-// finish 刷新快照、吃掉预留行，并把失败时 CLI 的输出交给页面显示。
-// 增高：预占行已经先把窗口长高，这里只需替换成真实租约，不再跳。
-// 缩短：等页面把行删掉（约 80ms）再收窗口，避免先缩窗口留下空白。
-func (api Api) finish(out string, err error, reserved bool) error {
+// finish 刷新快照，并把失败时 CLI 的输出交给页面显示。
+// 租约数变了就作废页面实测的旧高度；高度调整由页面在渲染新行后经
+// FitHeight 一步完成（Go 侧 fitPanel 在实测驱动后不再按公式插手，
+// 避免「公式撑一下、实测拉回去」的两段式跳动）。80ms 后的 fitPanel
+// 只是页面始终没量高时的兜底。
+func (api Api) finish(out string, err error) error {
 	snap := readSnapshot()
-	grew := reserved && err == nil
 	api.a.update(func() {
-		if reserved && api.a.reservedRows > 0 {
-			api.a.reservedRows--
+		// 只有租约数变了才作废实测高度（结构变化）；详情文本的变
+		// 化（倒计时）不值得让窗口在公式/实测之间跳一回。
+		if len(snap.Leases) != len(api.a.snap.Leases) {
+			api.a.statusH = 0
 		}
 		api.a.snap = snap
-		if grew {
-			api.a.fitPanel()
-		}
 	})
-	if !grew {
-		time.AfterFunc(80*time.Millisecond, func() {
-			api.a.update(api.a.fitPanel)
-		})
-	}
+	time.AfterFunc(80*time.Millisecond, func() {
+		api.a.update(api.a.fitPanel)
+	})
 	if err == nil {
 		return nil
 	}
@@ -538,7 +570,8 @@ func (api Api) SetUpdateOpen(open bool) bool {
 	})
 }
 
-func (api Api) SetOffset(px int) bool {	return onUI(func() bool {
+func (api Api) SetOffset(px int) bool {
+	return onUI(func() bool {
 		api.a.cfg.OffsetX = clampInt(px, -1400, 1400)
 		savePanelConfig(api.a.cfg)
 		api.a.applyPosition()
@@ -561,6 +594,25 @@ func (api Api) SetPulse(v bool) bool {
 		savePanelConfig(api.a.cfg)
 		// 呼吸是由绘制帧驱动的：立刻重绘一次，让胶囊马上切到静态绿/开始呼吸
 		api.a.invalidate()
+		return true
+	})
+}
+
+// PanelDrag 标题栏拖动的开始/结束通知（页面按下标题栏时调用）。
+// 拖动本身在 Go 里按物理像素轮询光标完成（dragLoop）：页面坐标是 DIP，
+// 两台屏 DIP 锚点不同、跨屏时 screenX 有跳变，拿它算位置会来回拽窗口。
+// 开始：暂停 fitPanel/DPI 适配并起拖动循环；
+// 结束：停循环、存真实物理位置、套用拖动期间记下的高度。
+func (api Api) PanelDrag(begin bool) bool {
+	if api.a == nil {
+		return false
+	}
+	return onUI(func() bool {
+		if begin {
+			api.a.beginPanelDrag()
+			return true
+		}
+		api.a.endPanelDrag()
 		return true
 	})
 }
