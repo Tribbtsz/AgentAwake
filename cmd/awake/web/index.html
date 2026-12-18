@@ -8,7 +8,11 @@
 </head>
 <body>
   <div class="app">
-    <header class="titlebar" style="--app-region: drag">
+    <!-- 标题栏不用 --app-region: drag：那是 mygo 的 HTCAPTION 模态拖动，
+         WebView2 会把跨屏时的边界更新推迟到松手，内容先按新屏缩放、
+         外框还是旧尺寸，拖动过程中整块错位。拖动改由 Go 按物理像素
+         轮询光标挪窗口（app.js 只发开始通知），无模态循环、跨屏连续。 -->
+    <header class="titlebar">
       <img class="titlebar-icon" src="icon.png" alt="" />
       <span class="titlebar-name" id="appName">AgentAwake</span>
       <button class="titlebar-update" id="updateBtn" hidden title="有新版本可用"></button>
@@ -43,7 +47,7 @@
 
       <section class="fixed-top">
         <div class="status-card">
-          <span class="dot" id="dot"></span>
+          <span class="status-badge" id="statusBadge"><span class="badge-num" id="badgeNum">0</span></span>
           <div class="status-text">
             <strong id="statusLabel">空闲</strong>
             <span class="muted" id="statusSub">没有租约，按系统原设置睡眠</span>
@@ -86,7 +90,9 @@
     <main id="pageSettings" hidden>
       <h2 class="page-title">
         <span>设置</span>
-        <span class="version-tag" id="versionTag"></span>
+        <span class="spacer"></span>
+        <a class="version-tag" id="versionTag" href="#" title="打开 GitHub 发布页">V0.7.0</a>
+        <button class="btn small refresh-btn" id="refreshUpdateBtn" title="检查更新">检查</button>
       </h2>
 
       <div class="card row">
@@ -98,14 +104,6 @@
           <input type="checkbox" id="autoUpdateSwitch" aria-label="自动检查更新" />
           <span class="track"><span class="knob"></span></span>
         </label>
-      </div>
-
-      <div class="card row">
-        <div class="grow">
-          <div class="setting-head"><span>当前版本</span></div>
-          <p class="muted hint" id="updateStatus">还没有检查过</p>
-        </div>
-        <button class="btn small" id="checkUpdateBtn">检查</button>
       </div>
 
       <div class="card">

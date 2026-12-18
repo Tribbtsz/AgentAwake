@@ -73,11 +73,15 @@ body::-webkit-scrollbar { width: 0; height: 0; }
 }
 
 /* ---------- 标题栏（无边框、无阴影） ---------- */
+/* 自己实现拖动（app.js），没有模态循环，所以关掉文本选择，
+   否则按住标题栏拖动时会选中程序名之类的文字。 */
 .titlebar {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 12px 0 10px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 .titlebar-icon {
   width: 22px;
@@ -218,10 +222,10 @@ body::-webkit-scrollbar { width: 0; height: 0; }
 }
 .update-actions button:disabled { opacity: .55; cursor: default; }
 
-/* 设置页标题：版本号跟在「设置」右边 */
+/* 设置页标题：版本号居右放大（可点跳 GitHub），后面跟刷新图标拉新版 */
 .page-title {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
   margin: 14px 0 10px;
   font-size: 19px;
@@ -229,12 +233,27 @@ body::-webkit-scrollbar { width: 0; height: 0; }
   letter-spacing: .2px;
 }
 .version-tag {
-  font-size: 10.5px;
-  font-weight: 500;
-  color: var(--faint);
+  font-size: 13px;
+  font-weight: 400;
+  line-height: 1;
+  height: 27px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--muted);
   font-variant-numeric: tabular-nums;
   letter-spacing: .2px;
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 3px;
+  cursor: pointer;
 }
+.version-tag:hover { color: var(--text); }
+/* 标题行「检查」按钮：跟在版本号后，不加粗、颜色淡一点（父级标题是粗体） */
+.refresh-btn {
+  font-weight: 400;
+  color: var(--muted);
+}
+.refresh-btn:hover { color: var(--text); }
 .spacer { flex: 1; }
 
 /* ---------- 通用 ---------- */
@@ -394,27 +413,70 @@ button.ghost.close:hover { color: var(--danger); }
 .alert-close:hover { opacity: 1; background: transparent; }
 
 /* ---------- 状态页 ---------- */
-.status-card { display: flex; align-items: center; gap: 12px; }
-.status-text { display: flex; flex-direction: column; gap: 2px; }
-.status-text strong { font-size: 17px; font-weight: 600; }
+.status-card { display: flex; align-items: center; gap: 18px; }
+/* 状态文字一行：主状态 + 小字基线对齐（保持中 保持至 23:33），整体垂直居中随徽章 */
+.status-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.status-text strong { font-size: 17px; font-weight: 600; white-space: nowrap; }
+.status-text .muted { font-size: 13px; }
 
-/* 状态灯：柔和光晕 + 平滑切换 */
-.dot {
-  width: 11px; height: 11px;
-  border-radius: 50%;
+/* 状态徽章：保持中时绿色脉冲光环向外扩散，中间是生效租约数；空闲灰环静止，出错红环叹号 */
+.status-badge {
+  position: relative;
+  width: 46px; height: 46px;
   flex: 0 0 auto;
-  background: rgba(200, 205, 212, 0.5);
-  box-shadow: 0 0 0 5px rgba(200, 205, 212, 0.07);
-  transition: background var(--dur) var(--ease), box-shadow var(--dur) var(--ease);
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  box-shadow: inset 0 0 0 2px rgba(200, 205, 212, 0.22);
+  display: flex; align-items: center; justify-content: center;
+  transition: box-shadow var(--dur) var(--ease);
 }
-.dot.on {
-  background: #7fc99b;
-  box-shadow: 0 0 0 5px rgba(127, 201, 155, 0.1), 0 0 14px rgba(127, 201, 155, 0.22);
+.status-badge::before {
+  content: "";
+  position: absolute; inset: 3px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 2px rgba(127, 201, 155, 0.55);
+  opacity: 0;
 }
-.dot.err {
-  background: var(--danger);
-  box-shadow: 0 0 0 5px rgba(201, 138, 132, 0.12);
+.status-badge.on::before {
+  animation: badge-pulse 1.8s ease-out infinite;
 }
+/* 声呐脉冲：内环从小开始向外扩散、淡出消散，然后新一轮重新长出 */
+@keyframes badge-pulse {
+  0% { transform: scale(0.8); opacity: 0; }
+  18% { opacity: 0.85; }
+  100% { transform: scale(1.3); opacity: 0; }
+}
+.status-badge.on {
+  /* 中心常填充（不动画），只有外环脉冲——填充让「进行中」一眼可见 */
+  background: radial-gradient(circle, rgba(127, 201, 155, 0.30) 0%, rgba(127, 201, 155, 0.14) 100%);
+  box-shadow: inset 0 0 0 2px rgba(127, 201, 155, 0.35), 0 0 16px rgba(127, 201, 155, 0.16);
+}
+.status-badge.err {
+  box-shadow: inset 0 0 0 2px rgba(201, 138, 132, 0.45);
+}
+.badge-num {
+  position: relative;
+  font-size: 17px; font-weight: 600;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  transition: color var(--dur) var(--ease);
+}
+.status-badge.on .badge-num { color: #b7eccd; }
+.status-badge.err .badge-num { color: var(--danger); }
+
+/* 亮色主题徽章：底色和数字都加深，否则白底上看不清 */
+html[data-theme="light"] .status-badge {
+  background: rgba(35, 38, 43, 0.05);
+  box-shadow: inset 0 0 0 2px rgba(35, 38, 43, 0.20);
+}
+html[data-theme="light"] .status-badge::before {
+  box-shadow: 0 0 0 2px rgba(61, 139, 95, 0.5);
+}
+html[data-theme="light"] .status-badge.on {
+  background: radial-gradient(circle, rgba(61, 139, 95, 0.26) 0%, rgba(61, 139, 95, 0.12) 100%);
+  box-shadow: inset 0 0 0 2px rgba(61, 139, 95, 0.40), 0 0 16px rgba(61, 139, 95, 0.16);
+}
+html[data-theme="light"] .status-badge.on .badge-num { color: #256b45; }
 
 /* 三个指标块 */
 .chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
@@ -440,12 +502,12 @@ button.ghost.close:hover { color: var(--danger); }
 .lease-detail { font-size: 12px; color: var(--muted); }
 .lease.dead { opacity: .45; }
 
-/* 新租约行入场：只动 transform/opacity，避免整块重绘 */
+/* 新租约行入场：从上方落入（只动 transform/opacity，避免整块重绘） */
 .lease.enter {
   animation: lease-in 260ms var(--ease) both;
 }
 @keyframes lease-in {
-  from { opacity: 0; transform: translateY(7px); }
+  from { opacity: 0; transform: translateY(-7px); }
   to   { opacity: 1; transform: none; }
 }
 

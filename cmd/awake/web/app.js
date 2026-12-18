@@ -16,10 +16,12 @@ applyTheme('dark');
 
 let page = 'status';
 let lastLeaseSig = '';
+let statusHeightSig = ''; // 上次量高时的状态页内容签名，没变就不重测
 const leaseItems = new Map(); // 租约行按 id 复用，新行才播放入场动画
 let offsetHeld = false;      // 手指/鼠标在滑条上，轮询不要覆盖显示值
 let maxHoursHeld = false;
 let firstPage = true;
+let lastState = null;        // 最近一次渲染的状态，供按钮回读版本号
 
 // ---------- Toast（成功/失败提示 + 加载态） ----------
 let toastTimer;
@@ -55,14 +57,17 @@ function toast(msg) {
   showToast(msg, false);
 }
 
-// 线性图标（hugeicons 风格，1.6 描边）
+// 线性图标（hugeicons 风格：圆角描边、圆头圆角连接，1.6 描边；装饰向，大致贴合即可）
 const ICONS = {
+  // 睡眠：月亮
   sleep: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
-    stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5Z"/></svg>`,
+    stroke-linecap="round" stroke-linejoin="round"><path d="M20.5 14.8A8.6 8.6 0 1 1 9.2 3.5a7.2 7.2 0 0 0 11.3 11.3Z"/></svg>`,
+  // 休眠：小月亮 + Z
   hibernate: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
-    stroke-linecap="round" stroke-linejoin="round"><path d="M7 5v10a2 2 0 0 0 2 2h8"/><path d="M17 13v6"/><path d="M14 16h6"/></svg>`,
+    stroke-linecap="round" stroke-linejoin="round"><path d="M16.8 15.2A6.2 6.2 0 1 1 11 9.4a5.2 5.2 0 0 0 5.8 5.8Z"/><path d="M14.8 3.2h4.4l-4.4 4.6h4.4"/></svg>`,
+  // 息屏：显示器 + 斜杠
   display: `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"
-    stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M9 20h6"/><path d="M12 16v4"/></svg>`,
+    stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4.5" width="18" height="12" rx="2.5"/><path d="M12 16.5V20"/><path d="M9 20h6"/><path d="M5 19.5 19 4.5"/></svg>`,
 };
 
 // ---------- 页面 ----------
@@ -81,6 +86,10 @@ function showPage(name) {
     // 设置页内容固定，窗口高度按内容贴合（等后端确认页面已切过去再量）
     applied.then(fitSettingsWindow);
   }
+  if (name === 'status') {
+    // 切回状态页先按当前内容量一次（后端 SetPage 已用缓存/公式兜底）
+    applied.then(fitStatusWindow);
+  }
   if (name === 'log') {
     $('logList').scrollTop = 0;
     loadLog(); // 进页立刻拉，不等 1 秒轮询
@@ -89,14 +98,12 @@ function showPage(name) {
   if (lastState) renderUpdate(lastState);
 }
 
-// fitSettingsWindow 量出设置页的自然高度，交给主进程把窗口调到刚好放下。
+// measureAppHeight 量出 .app 的自然高度（按内容撑开，不受当前窗口高影响）。
 // 做法：临时取消 .app 的 100vh 与 main 的弹性高度，让布局按内容撑开再量，
 // 量完立刻还原（同一个任务内完成，不会闪一帧）。
-function fitSettingsWindow() {
-  if (page !== 'settings') return;
+function measureAppHeight(mainEl) {
   const appEl = document.querySelector('.app');
-  const mainEl = $('pageSettings');
-  if (!appEl || !mainEl) return;
+  if (!appEl || !mainEl) return 0;
 
   const prevAppHeight = appEl.style.height;
   const prevMainFlex = mainEl.style.flex;
@@ -105,13 +112,56 @@ function fitSettingsWindow() {
   const h = Math.ceil(appEl.getBoundingClientRect().height);
   appEl.style.height = prevAppHeight;
   mainEl.style.flex = prevMainFlex;
+  return h;
+}
 
-  call('FitHeight', h + 2).catch(() => {});
+// fitSettingsWindow 设置页的自然高度交给主进程，窗口贴合内容。
+// 量完多留 10px：底部别贴着内容，美观且避免亚像素取整差 1px 裁边。
+function fitSettingsWindow() {
+  if (page !== 'settings') return;
+  const h = measureAppHeight($('pageSettings'));
+  if (h > 0) call('FitHeight', h + 10).catch(() => {});
+}
+
+// fitStatusWindow 状态页同理：租约增减、更新卡片展开/收起、报错条
+// 出现/关闭都会改变内容高度，量出来让窗口跟着长/缩，而不是后端公式预设。
+function fitStatusWindow() {
+  if (page !== 'status') return;
+  const h = measureAppHeight($('pageStatus'));
+  if (h > 0) call('FitHeight', h + 10).catch(() => {});
 }
 
 $('navBtn').onclick = () => showPage(page === 'settings' ? 'status' : 'settings');
 $('navLogBtn').onclick = () => showPage(page === 'log' ? 'status' : 'log');
 $('closeBtn').onclick = () => window.mygo.window.close();
+
+// ---------- 标题栏拖动 ----------
+//
+// 不用 CSS 的 --app-region: drag：那会走进 mygo 的 HTCAPTION 系统模态
+// 移动循环，跨显示器时 WebView2 的边界更新被推迟到松手——拖动中
+// 「内容已按新屏缩放、外框还是旧尺寸」。改成：页面只在按下时通知
+// 后端（PanelDrag(true)），之后由 Go 以物理像素轮询光标、直接挪窗口
+// （见 panelmain.go dragLoop）。物理坐标跨屏连续，不经 DIP 换算，
+// 也不会和页面坐标系（两台屏 DIP 锚点不同、边界处有跳变）打架。
+
+const titlebar = document.querySelector('.titlebar');
+let panelDragging = false;
+if (titlebar) {
+  titlebar.addEventListener('pointerdown', (e) => {
+    // 按钮和拖动分开：按在按钮上不让窗口跟着走
+    if (e.button !== 0 || e.target.closest('button, input, a')) return;
+    panelDragging = true;
+    e.preventDefault(); // 不进入文本选择；真正的移动由 Go 轮询光标完成
+    call('PanelDrag', true).catch(() => {});
+  });
+  const endDrag = () => {
+    if (!panelDragging) return;
+    panelDragging = false;
+    call('PanelDrag', false).catch(() => {});
+  };
+  titlebar.addEventListener('pointerup', endDrag);
+  titlebar.addEventListener('pointercancel', endDrag);
+}
 
 // ---------- Agent 提示词 ----------
 let promptText = '';
@@ -391,13 +441,43 @@ function setText(el, value) {
 
 const offsetText = (v) => (v > 0 ? '+' : '') + v + ' px';
 
+// 保持中标题：一行到位，不拆「保持中」+小字两段——
+// 有定时到点就「保持至 <最晚到点>」，纯 Agent 就「保持中」，
+// 后缀 Agent 数（手动与 Agent 并存时如「保持至 23:33 · Agent ×2」）。
+function holdingTitle(activeLeases) {
+  let latest = 0;
+  let agents = 0;
+  for (const l of activeLeases) {
+    if (l.mode === 'deadline' && l.until) {
+      const t = Date.parse(l.until);
+      if (!Number.isNaN(t) && t > latest) latest = t;
+    } else {
+      agents++;
+    }
+  }
+  let title = latest ? '保持至 ' + untilText(new Date(latest)) : '保持中';
+  if (agents) title += ' · Agent ×' + agents;
+  return title;
+}
+
+function untilText(d) {
+  const hhmm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+  const now = new Date();
+  const sameDay = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate();
+  if (sameDay) return hhmm;
+  return String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + hhmm;
+}
+
 function render(s) {
   lastState = s;
-  const dot = $('dot');
-  const dotClass = 'dot' + (s.holding ? ' on' : (s.error ? ' err' : ''));
-  if (dot.className !== dotClass) dot.className = dotClass;
-  setText($('statusLabel'), s.label);
-  setText($('statusSub'), s.sub);
+  // 左侧徽章：保持中时绿色 pending 转圈 + 生效租约数；空闲灰环 0；出错红环 !
+  const badge = $('statusBadge');
+  const badgeClass = 'status-badge' + (s.holding ? ' on' : (s.error ? ' err' : ''));
+  if (badge.className !== badgeClass) badge.className = badgeClass;
+  const activeLeases = (s.leases || []).filter((l) => l.active);
+  setText($('badgeNum'), s.holding ? String(activeLeases.length) : (s.error ? '!' : '0'));
+  setText($('statusLabel'), s.holding ? holdingTitle(activeLeases) : s.label);
+  setText($('statusSub'), s.holding ? '' : s.sub);
   renderUpdate(s);
 
   // 后端报错时显示提醒条（用户可关闭；错误内容变了要重新提醒）
@@ -434,6 +514,26 @@ function render(s) {
   $('pulseSwitch').checked = s.pulse;
   // 刚点完主题按钮的一小段时间里用本地乐观值，别被在途轮询改回去。
   if (Date.now() >= themeHeldUntil) applyTheme(s.theme);
+
+  // 状态页高度响应式：结构签名变了才重测自然高度并交给后端调窗口
+  //（租约增减、更新卡片展开/收起、报错条出现/关掉）。
+  // 签名只看结构（租约 id 与是否活跃），不看详情文本——倒计时每分钟
+  // 都在变，看它会导致窗口每分钟量一次高、偶尔跳几像素。
+  // toast 是 fixed 悬浮层，不占布局，也不进签名。
+  if (page === 'status') {
+    const hSig = [
+      s.leases.map((l) => l.id + (l.active ? ':1' : ':0')).join(','),
+      $('updateCard').hidden,
+      updateSig,
+      $('alert').hidden,
+      $('updateError').hidden,
+      $('updateProgress').hidden,
+    ].join('|');
+    if (hSig !== statusHeightSig) {
+      statusHeightSig = hSig;
+      fitStatusWindow();
+    }
+  }
 }
 
 // ---------- 更新 ----------
@@ -443,7 +543,6 @@ function render(s) {
 
 let updateDismissed = false; // 用户点了「稍后」：本次运行不再自动展开卡片
 let updateSig = '';          // 上次渲染的签名，避免每秒重写 DOM
-let lastState = null;        // 最近一次渲染的状态，供按钮回读版本号
 let updateOpenSent = false;  // 已同步给后端的卡片展开状态（避免每秒重复调用）
 
 function renderUpdate(s) {
@@ -452,8 +551,13 @@ function renderUpdate(s) {
   const card = $('updateCard');
   const ver = $('versionTag');
 
-  // 设置页标题右侧的版本号
-  if (s.build) setText(ver, s.build);
+  // 设置页标题右侧的版本号：统一大写 V 前缀（如 V0.7.0）
+  if (s.build) {
+    let verText = s.build;
+    if (/^v\d/.test(verText)) verText = 'V' + verText.slice(1);
+    else if (/^\d+\.\d+/.test(verText)) verText = 'V' + verText;
+    setText(ver, verText);
+  }
 
   // 标题栏入口：有新版本时程序名让位，只留图标 + 更新胶囊，省横向空间；
   // 没有新版本时恢复程序名，标题栏和以前一模一样。
@@ -510,8 +614,8 @@ function renderUpdate(s) {
     setText($('updateDownload'), busy ? '更新中…' : '立即更新');
   }
 
-  // 设置页的检查状态文案
-  const status = $('updateStatus');
+  // 检查状态文案显示在「自动检查更新」卡片的说明行（当前版本卡片已删）
+  const status = $('updateHint');
   if (u.installing) {
     setText(status, (u.stage || '正在更新…') + (u.progress > 0 ? ' ' + u.progress + '%' : ''));
   } else if (u.installError) {
@@ -804,13 +908,17 @@ $('updateDownload').onclick = async () => {
     toast('更新启动失败');
   }
 };
-$('checkUpdateBtn').onclick = async () => {
+// 标题栏版本号：点跳到 GitHub 发布页（最新版）
+$('versionTag').onclick = (e) => {
+  e.preventDefault();
+  call('OpenReleasePage', '').catch(() => toast('打开发布页失败'));
+};
+// 版本号旁「检查」按钮：只 toast 提示，按钮文案不变；结果由轮询带回
+$('refreshUpdateBtn').onclick = () => {
   toast('正在检查更新…');
-  try { await call('CheckUpdate'); } catch (e) {
+  call('CheckUpdate').then(() => setTimeout(refresh, 1200)).catch(() => {
     toast('检查失败');
-  }
-  // 结果由轮询带回，1 秒内刷新
-  setTimeout(refresh, 1200);
+  });
 };
 $('autoUpdateSwitch').addEventListener('change', async (e) => {
   await call('SetAutoCheckUpdate', e.target.checked);
