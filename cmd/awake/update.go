@@ -8,7 +8,9 @@ package main
 //
 // 数据来源是 GitHub Releases 的公开 API：
 //   GET https://api.github.com/repos/<owner>/<repo>/releases/latest
-// 未登录的调用每人每小时 60 次，这里启动后查一次、之后 6 小时一次，够用。
+// 未登录的调用每 IP 每小时 60 次，这里启动后查一次、之后 6 小时一次，
+// 正常够用；但共享出口 IP 很容易被别人耗尽额度——限流时友好提示
+// 重置时间并缓存到重置点，不重复打 API。
 //
 // 约定：
 //   · 开发版（version == "dev"）不检查，本地构建不该被更新提示打扰。
@@ -18,9 +20,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -66,6 +70,8 @@ type updater struct {
 
 	// checking 防止两次检查叠加（启动一次 + 手动点一次）。
 	checking bool
+	// limitedUntil GitHub 未登录限额用完后的重置时间：在此之前不再打 API。
+	limitedUntil time.Time
 	// skipped 是用户点过「跳过」的版本号，来自 panel.json。
 	skipped string
 
@@ -110,11 +116,30 @@ func (u *updater) check(manual bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 
+	// 限流窗口内：自动检查静默跳过，手动检查直接告知重置时间，不再打 API。
+	u.mu.Lock()
+	limitedUntil := u.limitedUntil
+	u.mu.Unlock()
+	if time.Now().Before(limitedUntil) {
+		if manual {
+			st.CheckedAt = time.Now().Format("15:04")
+			st.Error = "GitHub 每小时限额已用完，" + limitedUntil.Format("15:04") + " 后再试"
+			st.Manual = true
+			u.set(st)
+		}
+		return
+	}
+
 	rel, err := fetchLatestRelease(ctx)
 	if err != nil {
 		st.CheckedAt = time.Now().Format("15:04")
 		if manual {
-			st.Error = "检查失败：" + err.Error()
+			var rle *rateLimitError
+			if errors.As(err, &rle) {
+				st.Error = "GitHub 每小时限额已用完，" + rle.reset.Format("15:04") + " 后再试"
+			} else {
+				st.Error = "检查失败：" + err.Error()
+			}
 			st.Manual = true
 		}
 		u.set(st)
@@ -189,6 +214,33 @@ func latestReleaseURL() string {
 	return "https://api.github.com/repos/" + updateRepo + "/releases/latest"
 }
 
+// rateLimitError 未登录限额用完：reset 是额度重置时间。
+type rateLimitError struct{ reset time.Time }
+
+func (e *rateLimitError) Error() string {
+	return "GitHub 接口限流（" + e.reset.Format("15:04") + " 重置）"
+}
+
+// rateLimitReset 判断响应头是不是「额度用完」，是则返回重置时间。
+// 未登录每 IP 每小时 60 次，这个出口 IP 很容易被共享额度耗尽——
+// 用完时 GitHub 返回 403 + X-RateLimit-Remaining: 0 + X-RateLimit-Reset。
+func rateLimitReset(h http.Header) (time.Time, bool) {
+	if h.Get("X-RateLimit-Remaining") != "0" && h.Get("Retry-After") == "" {
+		return time.Time{}, false
+	}
+	if v := h.Get("X-RateLimit-Reset"); v != "" {
+		if sec, err := strconv.ParseInt(v, 10, 64); err == nil && sec > 0 {
+			return time.Unix(sec, 0), true
+		}
+	}
+	if v := h.Get("Retry-After"); v != "" {
+		if sec, err := strconv.Atoi(v); err == nil && sec >= 0 {
+			return time.Now().Add(time.Duration(sec) * time.Second), true
+		}
+	}
+	return time.Now().Add(time.Hour), true
+}
+
 func fetchLatestRelease(ctx context.Context) (*ghRelease, error) {
 	url := latestReleaseURL()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
@@ -204,6 +256,14 @@ func fetchLatestRelease(ctx context.Context) (*ghRelease, error) {
 		return nil, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		if reset, limited := rateLimitReset(resp.Header); limited {
+			up.mu.Lock()
+			up.limitedUntil = reset
+			up.mu.Unlock()
+			return nil, &rateLimitError{reset: reset}
+		}
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("GitHub 返回 %s", resp.Status)
 	}

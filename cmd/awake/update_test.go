@@ -2,7 +2,11 @@ package main
 
 // update_test.go — 版本比较：更新提示只在「真的更新」时出现
 
-import "testing"
+import (
+	"net/http"
+	"testing"
+	"time"
+)
 
 func TestCmpVersion(t *testing.T) {
 	cases := []struct {
@@ -62,5 +66,31 @@ func TestCleanReleaseNotesEmpty(t *testing.T) {
 	}
 	if got := cleanReleaseNotes("## 更新内容\n\n- docs: 只改文档\n"); got != "" {
 		t.Errorf("只有开发类条目时应返回空，得到 %q", got)
+	}
+}
+
+func TestRateLimitReset(t *testing.T) {
+	// 额度用完：Remaining 0 + Reset 时间戳 → 限流，给出重置时间
+	h := http.Header{}
+	h.Set("X-RateLimit-Remaining", "0")
+	h.Set("X-RateLimit-Reset", "1797607436")
+	reset, limited := rateLimitReset(h)
+	if !limited {
+		t.Fatal("额度用完时应判限流")
+	}
+	if reset.Unix() != 1797607436 {
+		t.Errorf("重置时间 = %v，想要 Unix 1797607436", reset)
+	}
+	// 还有额度：不是限流
+	h.Set("X-RateLimit-Remaining", "5")
+	if _, limited := rateLimitReset(h); limited {
+		t.Error("还有额度时不应判限流")
+	}
+	// Retry-After 兜底
+	h2 := http.Header{}
+	h2.Set("Retry-After", "120")
+	reset, limited = rateLimitReset(h2)
+	if !limited || time.Until(reset) < 100*time.Second || time.Until(reset) > 130*time.Second {
+		t.Errorf("Retry-After 应给出约 2 分钟后的重置时间，得到 %v limited=%v", reset, limited)
 	}
 }

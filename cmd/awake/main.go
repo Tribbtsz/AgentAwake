@@ -27,9 +27,11 @@ import (
 	"time"
 )
 
-// version 版本号：发布构建用 -ldflags "-X main.version=v0.1.0" 注入；
-// 本地 go build 不注入时就是 dev。
-var version = "dev"
+// version 版本号：本地默认是当前批次的版本号（与下一次发布 tag 一致，
+// 界面上直接显示这个号而不是构建时间戳）；发布构建由 CI 用
+// -ldflags "-X main.version=vX.Y.Z" 注入 tag 版本覆盖。
+// 显式注入 dev 时才是开发版：不检查更新，界面显示 exe 时间戳。
+var version = "v0.7.0"
 
 type options struct {
 	name         string
