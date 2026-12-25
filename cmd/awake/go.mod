@@ -3,7 +3,7 @@ module agentawake
 go 1.27.4
 
 require (
-	github.com/egoist/mygo v1.0.0-beta.15
+	github.com/egoist/mygo v1.0.0-beta.16
 	golang.org/x/sys v0.51.0
 )
 
