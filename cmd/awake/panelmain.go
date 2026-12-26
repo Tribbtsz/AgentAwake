@@ -51,6 +51,10 @@ type app struct {
 	pendingSettings bool      // 已请求切到设置页，前端轮询时消费
 	shownAt         time.Time // 面板打开时刻，用于过滤开窗瞬间的误触
 	updateOpen      bool      // 更新卡片是否展开（展开时状态页要长高）
+	animGen         uint64    // 高度动画代次；每启动或取消一次自增，过期帧直接丢弃
+	animActive      bool      // 高度动画正在跑
+	animTarget      int       // 本次高度动画的目标（DIP）
+	animApplied     int       // 最近一次已请求的高度，用于去重（DIP）
 }
 
 type panelPage int
@@ -60,6 +64,14 @@ const (
 	pageLog
 	pageSettings
 )
+
+// panelBackground 窗口底色，与 style.css 的 --bg 保持一致
+func panelBackground(theme string) string {
+	if normalizeTheme(theme) == "light" {
+		return "#f2f3f5"
+	}
+	return "#17191d"
+}
 
 func (a *app) invalidate() {
 	if a.bar != nil {
@@ -314,6 +326,7 @@ func (a *app) beginPanelDrag() {
 	if r, _, _ := procGetWindowRect.Call(h, uintptr(unsafe.Pointer(&rc))); r == 0 {
 		return
 	}
+	a.cancelHeightAnim() // 别让在途的高度补间和拖动抢窗口尺寸
 	a.panelDragging = true
 	go a.dragLoop(cx, cy, int(rc.L), int(rc.T))
 }
@@ -372,7 +385,7 @@ func (a *app) endPanelDrag() {
 	a.rememberPanelPos()
 	a.fitPanelMode(true)
 	if a.page == pageSettings && a.settingsH > 0 && a.win != nil {
-		a.win.SetSize(panelWidth, a.settingsH)
+		a.setPanelHeight(a.settingsH, heightForce)
 	}
 }
 
@@ -437,24 +450,28 @@ func (a *app) showPanel() {
 	if a.startPage == "log" {
 		startH = logFixedHeight
 	}
+	// 窗口固定为最大高度，可见高度由窗口区域（SetWindowRgn）裁剪：
+	// 高度动画只改区域，WebView2 视口尺寸不变、页面不重排，才能稳定 60fps。
 	a.win = mygo.NewWindow(mygo.WindowOptions{
 		Title:           "AgentAwake",
 		URL:             "/",
 		Width:           panelWidth,
-		Height:          startH,
+		Height:          a.panelHeightLimit(),
 		UseContentSize:  true,
 		Frameless:       true,
 		DisableResize:   true,
 		AlwaysOnTop:     true, // 托盘打开的控制面板：置顶，避免被其他窗口盖住
-		BackgroundColor: "#14161a",
+		// 窗口底色与页面 --bg 一致
+		BackgroundColor: panelBackground(a.cfg.Theme),
 	})
 	// 位置要在 OnClose 里存：OnClosed 触发时窗口句柄已清空（native=nil），
 	// 那时再 GetWindowRect 拿不到东西。OnClose 在销毁前、句柄还有效。
 	a.win.OnClose(func(*mygo.CloseEvent) { a.rememberPanelPos() })
-	a.win.OnClosed(func() { a.win = nil; a.winPending = false })
+	a.win.OnClosed(func() { a.cancelHeightAnim(); a.win = nil; a.winPending = false })
 	a.shownAt = time.Now()
 	if a.startPage == "log" {
 		// 日志页固定高度，不需要等量高，直接显示
+		a.setPanelHeight(logFixedHeight, heightImmediate)
 		a.showPanelWindow()
 	} else {
 		// 先不显示：等页面首帧量好自然高度（FitHeight）再显示，
@@ -466,6 +483,7 @@ func (a *app) showPanel() {
 			time.Sleep(900 * time.Millisecond)
 			mygo.RunOnMain(func() {
 				if a.winPending && a.win == win {
+					a.setPanelHeight(startH, heightImmediate)
 					a.showPanelWindow()
 				}
 			})
@@ -513,7 +531,15 @@ func (a *app) placePanel() {
 		return
 	}
 	w := int(rc.R - rc.L)
-	hh := int(rc.B - rc.T)
+	// 窗口本身固定为最大高度，居中与可见性判断要用当前可见高度（区域高度）
+	vis := a.animApplied
+	if a.animActive && a.animTarget > 0 {
+		vis = a.animTarget
+	}
+	if vis <= 0 {
+		vis = a.statusHeight()
+	}
+	hh := scaledPx(vis, panelDPI(h))
 
 	x, y := 0, 0
 	if (a.cfg.PanelX != 0 || a.cfg.PanelY != 0) && panelOnScreen(a.cfg.PanelX, a.cfg.PanelY, w, hh) {
@@ -597,8 +623,9 @@ func (a *app) bringPanelFront() {
 		return
 	}
 
-	procSetWindowPos.Call(h, hwndTopmost, 0, 0, 0, 0, uintptr(swPNoMove|swPNoSize))
-	procSetWindowPos.Call(h, hwndInsertAfter, 0, 0, 0, 0, uintptr(swPNoMove|swPNoSize))
+	// 两次都用 HWND_TOPMOST：窗口本来就是 AlwaysOnTop，先降成普通窗再升回去
+	// 会闪一下（尤其开窗后 450ms 补前置时正赶上高度动画）。直接抬到置顶层顶端即可。
+	procSetWindowPos.Call(h, hwndTopmost, 0, 0, 0, 0, uintptr(swPNoMove|swPNoSize|swPNoActivate))
 	procBringWindowToTop.Call(h)
 
 	fg, _, _ := procGetForegroundWindow.Call()

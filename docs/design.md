@@ -61,6 +61,19 @@ awake acquire ──写──> leases\<id>.json
 - 后台 goroutine 改 UI 状态一律 `a.update(fn)`（内部 `RunOnMain` + 重绘）。
 - 守护进程 `runtime.LockOSThread` 钉住 `SetThreadExecutionState`（按线程生效）。
 
+## 面板高度过渡
+
+所有面板高度变更（`FitHeight` / `SetPage` / `fitPanelMode`）统一走
+`cmd/awake/heightanim.go` 的 `setPanelHeight`：220ms ease-out 60fps 逐帧按
+物理像素 `SetWindowPos`（`SWP_NOCOPYBITS`），避开 `SetSize` 的 DIP 往返取整
+与旧画面拉伸导致的偶发闪烁。动画期间前端把 `.app` 锁在目标高度（`--app-h`），
+页面布局一次到位、窗口只做裁剪/展开，WebView2 不用每帧整页重排；条目入场/
+退场只做 opacity/transform 合成动画（退场行绝对定位成残影），不触发布局。
+目标中途变化就从当前实际高度平滑转向新目标；首帧显示、拖动结束、跨 DPI
+与 `ReduceMotion` 直接落位，不做动画。后台帧循环只定时 `RunOnMain` 提交一帧，
+用代次号丢弃过期帧（与 `dragLoop` 相同约定）；拖动开始时取消在途动画。
+前端 `measureAppHeight` 加 `.measuring` 忽略条目动画中间态，量到的是最终目标高度。
+
 ## 任务栏胶囊：原生 ui 绘制
 
 `cmd/awake/barnative.go`。窗口真透明、圆角真镂空；保持中泛绿并连续呼吸

@@ -22,6 +22,7 @@ let offsetHeld = false;      // 手指/鼠标在滑条上，轮询不要覆盖�
 let maxHoursHeld = false;
 let firstPage = true;
 let lastState = null;        // 最近一次渲染的状态，供按钮回读版本号
+const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------- Toast（成功/失败提示 + 加载态） ----------
 let toastTimer;
@@ -78,6 +79,13 @@ function showPage(name) {
   $('pageStatus').hidden = name !== 'status';
   $('pageLog').hidden = name !== 'log';
   $('pageSettings').hidden = name !== 'settings';
+  // 切页内容淡入，与 Go 侧 220ms 窗口高度缓动同时发生，不再「内容先跳、窗口后跳」
+  const shown = name === 'status' ? $('pageStatus') : name === 'log' ? $('pageLog') : $('pageSettings');
+  if (!reduceMotion()) {
+    shown.classList.remove('page-enter');
+    void shown.offsetWidth;
+    shown.classList.add('page-enter');
+  }
   $('navBtn').textContent = name === 'settings' ? '返回' : '设置';
   $('navLogBtn').textContent = name === 'log' ? '返回' : '日志';
   const applied = call('SetPage', name).catch(() => {});
@@ -91,6 +99,7 @@ function showPage(name) {
     applied.then(fitStatusWindow);
   }
   if (name === 'log') {
+    setVisibleHeight(480); // 与 Go 侧 logFixedHeight 一致
     $('logList').scrollTop = 0;
     loadLog(); // 进页立刻拉，不等 1 秒轮询
   }
@@ -115,12 +124,22 @@ function measureAppHeight(mainEl) {
   return h;
 }
 
+// setVisibleHeight 记录当前可见高度（--vis-h），只给 fixed 定位的 toast 用：
+// 窗口视口固定为最大高度，toast 要贴在可见区域底部而不是视口底部。
+function setVisibleHeight(h) {
+  h = Math.min(h, 672); // 与 Go 侧 panelMaxHeight 一致
+  document.documentElement.style.setProperty('--vis-h', h + 'px');
+}
+
 // fitSettingsWindow 设置页的自然高度交给主进程，窗口贴合内容。
 // 量完多留 10px：底部别贴着内容，美观且避免亚像素取整差 1px 裁边。
 function fitSettingsWindow() {
   if (page !== 'settings') return;
   const h = measureAppHeight($('pageSettings'));
-  if (h > 0) call('FitHeight', h + 10).catch(() => {});
+  if (h > 0) {
+    setVisibleHeight(h + 10);
+    call('FitHeight', h + 10).catch(() => {});
+  }
 }
 
 // fitStatusWindow 状态页同理：租约增减、更新卡片展开/收起、报错条
@@ -128,9 +147,17 @@ function fitSettingsWindow() {
 function fitStatusWindow() {
   if (page !== 'status') return;
   const h = measureAppHeight($('pageStatus'));
-  if (h > 0) call('FitHeight', h + 10).catch(() => {});
+  if (h > 0) {
+    setVisibleHeight(h + 10);
+    call('FitHeight', h + 10).catch(() => {});
+  }
 }
 
+document.querySelectorAll('main').forEach((m) => {
+  m.addEventListener('animationend', (e) => {
+    if (e.target === m) m.classList.remove('page-enter');
+  });
+});
 $('navBtn').onclick = () => showPage(page === 'settings' ? 'status' : 'settings');
 $('navLogBtn').onclick = () => showPage(page === 'log' ? 'status' : 'log');
 $('closeBtn').onclick = () => window.mygo.window.close();
@@ -676,25 +703,72 @@ function renderNotes(box, text) {
   }
 }
 
-function renderChips(s) {  const box = $('powerChips');
-  const items = [
-    ['sleep', '睡眠', s.sleep],
-    ['hibernate', '休眠', s.hibernate],
-    ['display', '熄屏', s.display],
-  ];
-  const sig = items.map(i => i[2]).join('|');
-  if (box.dataset.sig === sig) return;
-  box.dataset.sig = sig;
-  box.innerHTML = '';
-  for (const [key, label, value] of items) {
-    const el = document.createElement('div');
-    el.className = 'chip';
-    el.innerHTML = `${ICONS[key]}<div class="chip-body">
-      <span class="chip-label"></span><span class="chip-value"></span></div>`;
-    el.querySelector('.chip-label').textContent = label;
-    el.querySelector('.chip-value').textContent = value;
-    box.appendChild(el);
+// 三个电源指标块只建一次，之后原地改数值：
+// 以前每次电源值变化（创建/结束租约）都清空重建，配合 .chip 的 fade 动画
+// 会让三块一起闪一下。
+const CHIP_DEFS = [
+  ['sleep', '睡眠'],
+  ['hibernate', '休眠'],
+  ['display', '熄屏'],
+];
+let chipValues = null;
+
+function renderChips(s) {
+  const box = $('powerChips');
+  if (!chipValues) {
+    box.innerHTML = '';
+    chipValues = CHIP_DEFS.map(([key, label]) => {
+      const el = document.createElement('div');
+      el.className = 'chip';
+      el.innerHTML = `${ICONS[key]}<div class="chip-body">
+        <span class="chip-label"></span><span class="chip-value"></span></div>`;
+      el.querySelector('.chip-label').textContent = label;
+      box.appendChild(el);
+      return el.querySelector('.chip-value');
+    });
   }
+  const values = [s.sleep, s.hibernate, s.display];
+  chipValues.forEach((el, i) => setText(el, values[i]));
+}
+
+// 新行入场：只做 opacity/transform 合成动画，不触发布局；
+// 高度变化由窗口裁剪展开完成，避免和窗口动画抢重排。
+function startLeaseEnter(el) {
+  if (reduceMotion()) return;
+  void el.offsetWidth;
+  el.classList.add('enter');
+  let done = false;
+  const clear = () => {
+    if (done) return;
+    done = true;
+    el.classList.remove('enter');
+  };
+  el.addEventListener('animationend', clear, { once: true });
+  setTimeout(clear, 300); // 切后台时 animationend 可能不触发
+}
+
+// 退场：脱离文档流变成绝对定位残影，原地淡出后再摘掉 DOM。
+// 不占布局高度，所以窗口可以立刻平滑缩到最终高度，不用等动画结束。
+function startLeaseLeave(el, onDone) {
+  if (reduceMotion()) {
+    el.remove();
+    onDone();
+    return;
+  }
+  el.classList.remove('enter');
+  el.style.top = el.offsetTop + 'px';
+  el.style.height = el.offsetHeight + 'px';
+  void el.offsetWidth;
+  el.classList.add('leave');
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    el.remove();
+    onDone();
+  };
+  el.addEventListener('animationend', finish, { once: true });
+  setTimeout(finish, 260);
 }
 
 function renderLeases(s) {
@@ -708,9 +782,10 @@ function renderLeases(s) {
   for (const l of s.leases) {
     seen.add(l.id);
     let item = leaseItems.get(l.id);
-    if (!item) {
+    const isNew = !item;
+    if (isNew) {
       const el = document.createElement('div');
-      el.className = 'lease enter';
+      el.className = 'lease';
       el.innerHTML = `<div class="lease-info">
           <div class="lease-top"><span class="lease-name"></span><span class="lease-tag"></span></div>
           <span class="lease-detail"></span>
@@ -722,12 +797,12 @@ function renderLeases(s) {
         detail: el.querySelector('.lease-detail'),
         btn: null,
       };
-      // 入场动画只跑一次，结束后去掉 class，后续文字更新不会再触发。
-      // animationend 偶尔不触发（窗口切后台/减少动画）时用定时器兜底。
-      const clearEnter = () => el.classList.remove('enter');
-      el.addEventListener('animationend', clearEnter, { once: true });
-      setTimeout(clearEnter, 400);
       leaseItems.set(l.id, item);
+    } else if (item.el.classList.contains('leave')) {
+      // 退场途中又回来了（轮询间隙状态反复）：取消退场，复用这一行
+      item.el.classList.remove('leave');
+      item.el.style.removeProperty('top');
+      item.el.style.removeProperty('height');
     }
     item.el.classList.toggle('dead', !l.active);
     setText(item.name, l.name);
@@ -744,19 +819,26 @@ function renderLeases(s) {
       item.btn.remove();
       item.btn = null;
     }
-    ordered.push(item);
+    ordered.push({ item, isNew });
   }
 
-  // 只在新行第一次插入时触发入场动画；已有行按顺序移动不会重播
-  ordered.forEach((item, i) => {
-    if (box.children[i] !== item.el) box.insertBefore(item.el, box.children[i] || null);
+  // 只对新行触发入场动画；已有行按顺序移动不会重播。
+  // 退场中的行不参与下标对齐，免得把它们挪来挪去。
+  const liveChildren = () => Array.from(box.children).filter(c => !c.classList.contains('leave'));
+  ordered.forEach(({ item, isNew }, i) => {
+    const cur = liveChildren()[i];
+    if (cur !== item.el) box.insertBefore(item.el, cur || null);
+    if (isNew) startLeaseEnter(item.el);
   });
   for (const [id, item] of leaseItems) {
     if (!seen.has(id)) {
-      item.el.remove();
       leaseItems.delete(id);
+      startLeaseLeave(item.el, fitStatusWindow);
     }
   }
+  // 最后一个条目退场时立即亮出空态占位，量高一次就算准最终高度，
+  // 不用等 DOM 删完再因「暂无租约」出现而二次弹高
+  box.classList.toggle('empty', ordered.length === 0);
 }
 
 // ---------- 操作 ----------

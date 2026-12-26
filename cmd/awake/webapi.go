@@ -335,13 +335,13 @@ func (api Api) SetPage(name string) bool {
 			if h <= 0 {
 				h = settingsHeight
 			}
-			api.a.win.SetSize(panelWidth, h)
+			api.a.setPanelHeight(h, heightAnimate)
 		case "log":
 			api.a.page = pageLog
-			api.a.win.SetSize(panelWidth, logFixedHeight)
+			api.a.setPanelHeight(logFixedHeight, heightAnimate)
 		default:
 			api.a.page = pageStatus
-			api.a.win.SetSize(panelWidth, api.a.statusHeight())
+			api.a.setPanelHeight(api.a.statusHeight(), heightAnimate)
 		}
 		return true
 	})
@@ -358,31 +358,23 @@ func (api Api) FitHeight(h int) bool {
 		if api.a.win == nil {
 			return false
 		}
-		maxH := panelMaxHeight
-		if wa := windowWorkHeightDip(api.a.win.NativeHandle()); wa > 0 && wa-8 < maxH {
-			maxH = wa - 8
+		h = clampInt(h, panelMinHeight, api.a.panelHeightLimit())
+		mode := heightAnimate
+		if api.a.winPending {
+			// 首帧量高到了：以最终尺寸直接显示，不做动画、不回弹
+			mode = heightImmediate
 		}
-		h = clampInt(h, panelMinHeight, maxH)
-		changed := true
 		switch api.a.page {
 		case pageSettings:
-			changed = api.a.settingsH != h
 			api.a.settingsH = h
 		case pageStatus:
-			changed = api.a.statusH != h
 			api.a.statusH = h
 			api.a.statusMeasured = true
 		default:
 			return false
 		}
-		if api.a.panelDragging {
-			return true // 拖动中只记高度，不动窗口
-		}
-		if changed {
-			api.a.win.SetSize(panelWidth, h)
-		}
+		api.a.setPanelHeight(h, mode)
 		if api.a.winPending {
-			// 首帧量高到了：以最终尺寸显示，不再先按公式高度闪一下回弹
 			api.a.showPanelWindow()
 		}
 		return true
@@ -421,13 +413,11 @@ func (a *app) fitPanelMode(force bool) {
 	if !force && a.statusMeasured {
 		return // 已实测驱动：Go 不按公式设高，只等页面经 FitHeight 一步调到位
 	}
-	h := a.statusHeight()
-	if !force {
-		if w, hh := a.win.Size(); w == panelWidth && hh == h {
-			return
-		}
+	mode := heightAnimate
+	if force {
+		mode = heightForce
 	}
-	a.win.SetSize(panelWidth, h)
+	a.setPanelHeight(a.statusHeight(), mode)
 }
 
 // ---------- 动作（同步执行，错误回传给页面） ----------
@@ -621,6 +611,9 @@ func (api Api) SetTheme(theme string) bool {
 	return onUI(func() bool {
 		api.a.cfg.Theme = normalizeTheme(theme)
 		savePanelConfig(api.a.cfg)
+		if api.a.win != nil {
+			_ = api.a.win.SetBackgroundColor(panelBackground(api.a.cfg.Theme))
+		}
 		return true
 	})
 }

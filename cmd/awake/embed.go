@@ -56,6 +56,8 @@ var (
 	procGetDpiForMonitor             = windows.NewLazySystemDLL("shcore.dll").NewProc("GetDpiForMonitor")
 	procGetCursorPos                 = user32.NewProc("GetCursorPos")
 	procGetAsyncKeyState             = user32.NewProc("GetAsyncKeyState")
+	procCreateRoundRectRgn           = gdi32.NewProc("CreateRoundRectRgn")
+	procSetWindowRgn                 = user32.NewProc("SetWindowRgn")
 )
 
 const gaRoot = 2 // GA_ROOT

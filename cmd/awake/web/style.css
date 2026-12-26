@@ -20,6 +20,8 @@
   --radius-lg: 20px;
   --radius-md: 13px;
   --radius-sm: 10px;
+  --win-radius: 6px;        /* 窗口微圆角，与 Go 侧 panelCornerRadius 一致 */
+  --win-border: rgba(255, 255, 255, 0.10);
   --ease: cubic-bezier(0.22, 0.85, 0.3, 1);
   --dur: 190ms;
 }
@@ -40,6 +42,7 @@ html[data-theme="light"] {
   --spinner-edge: rgba(35, 38, 43, 0.28);
   --danger: #a8595a;
   --warn: #9a7638;
+  --win-border: rgba(35, 38, 43, 0.12);
 }
 
 * { box-sizing: border-box; }
@@ -68,8 +71,23 @@ body::-webkit-scrollbar { width: 0; height: 0; }
 .app {
   display: flex;
   flex-direction: column;
+  /* 窗口固定为最大高度，可见高度由 Go 侧窗口区域裁剪；视口尺寸不变，
+     页面布局始终稳定，高度动画只改裁剪区域，不触发重排 */
   height: 100vh;
   padding: 0 18px 18px;
+}
+
+/* 窗口描边：跟随可见高度（--vis-h）与原生圆角区域，只画 1px 内描边 */
+.frame {
+  position: fixed;
+  left: 0;
+  right: 0;
+  top: 0;
+  height: var(--vis-h, 100vh);
+  border-radius: var(--win-radius);
+  box-shadow: inset 0 0 0 1px var(--win-border);
+  pointer-events: none;
+  z-index: 30;
 }
 
 /* ---------- 标题栏（无边框、无阴影） ---------- */
@@ -278,6 +296,7 @@ main {
 
 /* 下方动态列表：占满剩余高度，自己滚 */
 .lease-list {
+  position: relative; /* 退场中的行绝对定位成残影，不占布局高度 */
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -486,7 +505,6 @@ html[data-theme="light"] .status-badge.on .badge-num { color: #256b45; }
   gap: 9px;
   padding: 11px 13px;
   border-radius: var(--radius-md);
-  animation: fade var(--dur) var(--ease);
 }
 .chip svg { width: 17px; height: 17px; flex: 0 0 auto; opacity: .62; }
 .chip-body { display: flex; flex-direction: column; gap: 0; min-width: 0; }
@@ -502,13 +520,36 @@ html[data-theme="light"] .status-badge.on .badge-num { color: #256b45; }
 .lease-detail { font-size: 12px; color: var(--muted); }
 .lease.dead { opacity: .45; }
 
-/* 新租约行入场：从上方落入（只动 transform/opacity，避免整块重绘） */
+/* 页面切换：内容淡入上浮，和 Go 侧窗口高度缓动同步 */
+main.page-enter {
+  animation: page-in 190ms var(--ease) both;
+}
+@keyframes page-in {
+  from { opacity: .15; transform: translateY(4px); }
+  to   { opacity: 1; transform: none; }
+}
+
+/* 新租约行入场：只动 opacity/transform（合成层动画，不触发布局），
+   高度变化交给窗口裁剪展开，避免和窗口动画抢重排 */
 .lease.enter {
-  animation: lease-in 260ms var(--ease) both;
+  animation: lease-in 200ms var(--ease) both;
+  pointer-events: none;
 }
 @keyframes lease-in {
-  from { opacity: 0; transform: translateY(-7px); }
+  from { opacity: 0; transform: translateY(-6px); }
   to   { opacity: 1; transform: none; }
+}
+/* 退场：脱离文档流变成绝对定位残影，原地淡出，不占布局高度 */
+.lease.leave {
+  position: absolute;
+  left: 0;
+  right: 0;
+  pointer-events: none;
+  animation: lease-out 160ms var(--ease) both;
+}
+@keyframes lease-out {
+  from { opacity: 1; transform: none; }
+  to   { opacity: 0; transform: translateY(-4px); }
 }
 
 .section-title {
@@ -799,7 +840,8 @@ input[type="range"]:active::-webkit-slider-thumb { transform: scale(1.14); }
   position: fixed;
   left: 0;
   right: 0;
-  bottom: 16px;
+  /* 视口是最大高度，toast 要贴在当前可见区域底部上方 16px */
+  bottom: calc(100vh - var(--vis-h, 100vh) + 16px);
   z-index: 20;
   margin: 0 auto;
   width: max-content;
