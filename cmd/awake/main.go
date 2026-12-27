@@ -31,7 +31,7 @@ import (
 // 界面上直接显示这个号而不是构建时间戳）；发布构建由 CI 用
 // -ldflags "-X main.version=vX.Y.Z" 注入 tag 版本覆盖。
 // 显式注入 dev 时才是开发版：不检查更新，界面显示 exe 时间戳。
-var version = "v0.7.0"
+var version = "v0.8.0"
 
 type options struct {
 	name         string
