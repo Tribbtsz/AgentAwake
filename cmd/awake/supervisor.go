@@ -25,6 +25,7 @@ const (
 
 func runSupervisor() int {
 	ensureDirs()
+	healDisplayOffPending()
 
 	mutex, ok := acquireMutex(supervisorMutexName)
 	if !ok {

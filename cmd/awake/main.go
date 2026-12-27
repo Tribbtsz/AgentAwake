@@ -117,6 +117,8 @@ func main() {
 		os.Exit(cmdExtend(o))
 	case "heartbeat":
 		os.Exit(cmdHeartbeat(o))
+	case "screenoff", "displayoff":
+		os.Exit(cmdScreenOff(o))
 	case "stop":
 		os.Exit(cmdStop())
 	case "status", "list":
@@ -128,7 +130,7 @@ func main() {
 		os.Exit(0)
 	default:
 		fmt.Printf("未知命令: %s\n", cmd)
-		fmt.Println("可用命令: acquire | release | extend | heartbeat | status | history | stop | hold")
+		fmt.Println("可用命令: acquire | release | extend | heartbeat | status | history | screenoff | stop | hold")
 		os.Exit(2)
 	}
 }
@@ -856,6 +858,7 @@ func printHelp() {
   awake status [-json]                查看状态
   awake history [-n 50] [-json]       租约历史（申请/结束时间、持续、结束原因）
   awake history -clear                清空历史
+  awake screenoff                     立即息屏（需有生效租约，系统仍不休眠）
   awake stop                          立刻停止全部保持
 
 时间格式: 90s / 30m / 1.5h / 2d / 30分钟 / 2小时 / 06:00 / 2026-11-15T06:00

@@ -432,11 +432,27 @@ button.ghost.close:hover { color: var(--danger); }
 .alert-close:hover { opacity: 1; background: transparent; }
 
 /* ---------- 状态页 ---------- */
-.status-card { display: flex; align-items: center; gap: 18px; }
+/* 状态卡：徽章 + 文字 + 右侧「立即息屏」方块，同一块内完成 */
+.status-card { display: flex; align-items: center; gap: 12px; }
 /* 状态文字一行：主状态 + 小字基线对齐（保持中 保持至 23:33），整体垂直居中随徽章 */
-.status-text { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.status-text strong { font-size: 17px; font-weight: 600; white-space: nowrap; }
-.status-text .muted { font-size: 13px; }
+.status-text { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.status-text strong { font-size: 17px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.status-text .muted { font-size: 13px; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 「立即息屏」：嵌在状态卡右侧，与左边徽章同尺寸，两字一行、不撑高卡片 */
+button.screen-off {
+  flex: 0 0 46px;
+  width: 46px; height: 46px;
+  margin-left: auto;
+  padding: 0;
+  border-radius: 13px;
+  color: var(--text-soft);
+  display: flex; flex-direction: column;
+  align-items: center; justify-content: center;
+  font-size: 12px; font-weight: 500;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.screen-off span { display: block; }
 
 /* 状态徽章：保持中时绿色脉冲光环向外扩散，中间是生效租约数；空闲灰环静止，出错红环叹号 */
 .status-badge {

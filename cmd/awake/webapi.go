@@ -316,7 +316,7 @@ const (
 	// FitHeight 修正，避免窗口打开瞬间底部被裁掉。
 	settingsHeight = 512
 	// logFixedHeight 日志页固定高度：列表内部滚动，窗口不随内容伸缩
-	logFixedHeight = 480
+	logFixedHeight = 600
 )
 
 // SetPage 切换页面时同步调整窗口高度（状态页按租约数，历史/设置页按内容）
@@ -442,6 +442,11 @@ func (api Api) Release(id string) error {
 
 func (api Api) Stop() error {
 	return api.run("stop")
+}
+
+// ScreenOff 立即息屏：有生效租约才允许，系统仍保持不休眠。
+func (api Api) ScreenOff() error {
+	return api.run("screenoff")
 }
 
 // hold 执行手动保持类动作（申请租约）。

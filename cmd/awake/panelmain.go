@@ -108,6 +108,7 @@ func runCLI(args ...string) (string, error) {
 func runPanel(startPage string) {
 	a := &app{}
 	a.cfg = loadPanelConfig()
+	healDisplayOffPending()
 	a.snap = readSnapshot()
 	a.debugToast = os.Getenv("AGENTAWAKE_DEMO_TOAST")
 	a.startPage = startPage
@@ -155,19 +156,9 @@ func runPanel(startPage string) {
 		}
 		a.tray = tray
 		a.tray.OnClick(func() { a.showPanel() })
-		a.tray.SetMenu(mygo.NewMenu([]*mygo.MenuItem{
-			{Label: "打开面板", Click: func(*mygo.MenuItem, *mygo.Window) { a.showPanel() }},
-			{Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettings() }},
-			{Label: "打开日志", Click: func(*mygo.MenuItem, *mygo.Window) { openLog() }},
-			mygo.Separator(),
-			{Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) {
-				a.quitting = true
-				// App.Exit 直接销毁窗口、不触发 OnClose；位置要在这里自己存
-				a.rememberPanelPos()
-				logf("panel", "面板退出")
-				mygo.App.Exit(0)
-			}},
-		}))
+		a.tray.SetMenu(a.trayMenu())
+		// 菜单打开时按最新保持状态重建：只有保持中才允许「立即息屏」
+		a.tray.OnMenuWillOpen(func() { a.tray.SetMenu(a.trayMenu()) })
 
 		a.updateBarState() // 先定好状态色再建窗口，避免首帧闪一下空闲灰
 		// 系统「减少动画」：首帧也按它来，别先淡入一次再停
@@ -195,6 +186,30 @@ func runPanel(startPage string) {
 		logf("panel", "UI 循环退出: %v", err)
 		os.Exit(1)
 	}
+}
+
+// trayMenu 构建托盘菜单（主线程调用）。
+// 「立即息屏」只在保持中可选：没有生效租约时息屏会让系统按原设置睡过去。
+func (a *app) trayMenu() *mygo.Menu {
+	return mygo.NewMenu([]*mygo.MenuItem{
+		{ID: "open", Label: "打开面板", Click: func(*mygo.MenuItem, *mygo.Window) { a.showPanel() }},
+		{ID: "settings", Label: "设置", Click: func(*mygo.MenuItem, *mygo.Window) { a.openSettings() }},
+		{ID: "log", Label: "打开日志", Click: func(*mygo.MenuItem, *mygo.Window) { openLog() }},
+		{ID: "screenoff", Label: "立即息屏", Disabled: !a.snap.Holding, Click: func(*mygo.MenuItem, *mygo.Window) {
+			go func() {
+				out, err := runCLI("screenoff")
+				logAction([]string{"screenoff"}, err, out)
+			}()
+		}},
+		mygo.Separator(),
+		{ID: "quit", Label: "退出", Click: func(*mygo.MenuItem, *mygo.Window) {
+			a.quitting = true
+			// App.Exit 直接销毁窗口、不触发 OnClose；位置要在这里自己存
+			a.rememberPanelPos()
+			logf("panel", "面板退出")
+			mygo.App.Exit(0)
+		}},
+	})
 }
 
 // wantsSettings 判断转交过来的命令行是否要求直接打开设置页。

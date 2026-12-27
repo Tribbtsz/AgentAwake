@@ -22,6 +22,7 @@ let offsetHeld = false;      // 手指/鼠标在滑条上，轮询不要覆盖�
 let maxHoursHeld = false;
 let firstPage = true;
 let lastState = null;        // 最近一次渲染的状态，供按钮回读版本号
+const LOG_FIXED_HEIGHT = 600; // 与 Go 侧 logFixedHeight 一致
 const reduceMotion = () => window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 // ---------- Toast（成功/失败提示 + 加载态） ----------
@@ -99,7 +100,7 @@ function showPage(name) {
     applied.then(fitStatusWindow);
   }
   if (name === 'log') {
-    setVisibleHeight(480); // 与 Go 侧 logFixedHeight 一致
+    setVisibleHeight(LOG_FIXED_HEIGHT);
     $('logList').scrollTop = 0;
     loadLog(); // 进页立刻拉，不等 1 秒轮询
   }
@@ -503,6 +504,7 @@ function render(s) {
   if (badge.className !== badgeClass) badge.className = badgeClass;
   const activeLeases = (s.leases || []).filter((l) => l.active);
   setText($('badgeNum'), s.holding ? String(activeLeases.length) : (s.error ? '!' : '0'));
+  $('screenOffBtn').disabled = !s.holding;
   setText($('statusLabel'), s.holding ? holdingTitle(activeLeases) : s.label);
   setText($('statusSub'), s.holding ? '' : s.sub);
   renderUpdate(s);
@@ -864,6 +866,16 @@ async function runAction(btn, fn, done) {
     refresh();
   }
 }
+
+let lastScreenOffAt = 0;
+$('screenOffBtn').onclick = (e) => {
+  const now = Date.now();
+  // 唤醒屏幕后的第一次点击若还落在按钮上，不重复触发息屏
+  if (now - lastScreenOffAt < 3000) return;
+  lastScreenOffAt = now;
+  e.currentTarget.blur();
+  runAction(e.currentTarget, () => call('ScreenOff'), '已发送息屏请求');
+};
 
 $('holdBtns').addEventListener('click', (e) => {
   const b = e.target.closest('button');

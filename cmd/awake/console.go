@@ -122,6 +122,8 @@ func runCommand(o *options, cmd string, pos []string) int {
 		return cmdExtend(o)
 	case "heartbeat":
 		return cmdHeartbeat(o)
+	case "screenoff", "displayoff":
+		return cmdScreenOff(o)
 	case "stop":
 		return cmdStop()
 	case "status", "list":
